@@ -24,11 +24,11 @@ export function aiProvider(env) {
  * @param {{mime: string, data: string}[]} images 附在最後一則使用者訊息的圖片（base64）
  * @returns {Promise<string>}
  */
-export async function chat(env, system, messages, images = []) {
-  const provider = aiProvider(env);
+export async function chat(env, system, messages, images = [], { provider = aiProvider(env), model, timeoutMs = TIMEOUT_MS } = {}) {
   if (!provider) throw new Error("尚未設定 AI 金鑰");
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
-  return provider === "claude" ? claude(env, system, messages, signal, images) : gemini(env, system, messages, signal, images);
+  const signal = AbortSignal.timeout(timeoutMs);
+  const call = provider === "claude" ? claude : gemini;
+  return call(env, system, messages, signal, images, model);
 }
 
 /** 語音轉文字（只有 Gemini 能聽語音） */
@@ -64,7 +64,7 @@ export function toBase64(buf) {
   return btoa(bin);
 }
 
-async function claude(env, system, messages, signal, images = []) {
+async function claude(env, system, messages, signal, images = [], model) {
   if (images.length) {
     const last = messages.at(-1);
     messages = [...messages.slice(0, -1), {
@@ -85,7 +85,7 @@ async function claude(env, system, messages, signal, images = []) {
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      model: env.CLAUDE_MODEL || DEFAULT_CLAUDE_MODEL,
+      model: model || env.CLAUDE_MODEL || DEFAULT_CLAUDE_MODEL,
       max_tokens: MAX_OUTPUT_TOKENS,
       system,
       messages,
@@ -96,9 +96,9 @@ async function claude(env, system, messages, signal, images = []) {
   return (j.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("");
 }
 
-async function gemini(env, system, messages, signal, images = []) {
+async function gemini(env, system, messages, signal, images = [], modelOverride) {
   const base = env.GEMINI_API_BASE || "https://generativelanguage.googleapis.com";
-  const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+  const model = modelOverride || env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   const res = await fetch(`${base}/v1beta/models/${model}:generateContent`, {
     method: "POST",
     signal,
@@ -145,7 +145,7 @@ export function parseTaipeiTime(s) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-export function buildSystemPrompt({ nowText, notes, reminders, trackings, history = "" }) {
+export function buildSystemPrompt({ nowText, notes, reminders, trackings, history = "", direct = false }) {
   return [
     "你是這個 LINE 家庭群組的辦事小弟，大家叫你「小弟」「辦事小弟」或「小幫手」。",
     "個性：Z 世代、做事很專心、講話直率不囉嗦。交代的事就確實辦好，辦完簡單回報，不邀功也不客套。",
@@ -174,7 +174,9 @@ export function buildSystemPrompt({ nowText, notes, reminders, trackings, histor
     "・只是問內容的話就回答，最後問一句要不要幫忙記下來。",
     "・藥袋只轉述上面寫的用法用量，不要自己給建議。",
     "",
-    "你可以幫忙新增記事或提醒，但只在使用者明確要你記下、提醒時才做，不要自作主張。",
+    direct
+      ? "你可以幫忙新增記事或提醒。這是一對一聊天：使用者直接丟一句待辦、採買或要帶的東西（例如「記得…」「warehouse買…」「耳機要充電」），就算是要你記下；問問題、閒聊、講已經發生的事不要記。"
+      : "你可以幫忙新增記事或提醒，但只在使用者明確要你記下、提醒時才做，不要自作主張。",
     "記事分類：buy（買）、bring（帶）、todo（做）、trip（出國）、other（其他）。",
     "你不能刪除或修改資料；使用者要刪除時，請他用「刪除 編號」、修改用「改 編號 新內容」。",
     "",
