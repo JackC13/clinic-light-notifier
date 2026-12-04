@@ -211,7 +211,7 @@ function noteWithDate(text, now) {
 // 只認句首的固定說法；問句一律不理，避免把群組閒聊誤記下來。
 
 const REMIND = "(?:(?:記得|別忘了|別忘記|不要忘了|不要忘記|要記得|提醒(?:大家|一下)?)\\s*)+";
-const QUESTION = /[?？]|嗎|什麼|甚麼|啥|哪|幾個|多少|要不要|是不是/;
+export const QUESTION = /[?？]|嗎|什麼|甚麼|啥|哪|幾個|多少|要不要|是不是/;
 const TRAILING = /[\s!！。～~…]*(?:喔|哦|唷|呦|啊|呀|啦|欸|耶|嘿|喲|囉|哈)*[\s!！。～~…]*$/;
 const MEASURE = /^(?:一(?:個|些|點|下|包|盒|瓶|袋|條|罐|份|顆|張|件|雙|支|本|片|串|箱|組|台|套)|個|些)(?=.)/;
 // 沒有「記得」開頭時，出現這些字多半是在聊天，不是要記事
@@ -219,7 +219,10 @@ const CHATTY = /去|來|回|到|給|跟|一起|了|過|很|太|在|吧|貴|便�
 // 數量說法，判斷是不是閒聊時先拿掉（「很多愛」的「很」不算閒聊）
 const QTY = /^(?:很多|好多|超多|一堆|多一點|多點|一點點?|一些|幾(?:個|包|盒|瓶|條|罐|份|顆|張|件|雙|支|本|片))/;
 // 「淘寶買木耳粉撲」「去全聯買牛奶」：店家 / 地方 + 買
-const STORE = /^(?:去|到|在|上)?\s*([^\s，,、]{1,6}?)\s*(?:上|去)?\s*(?=買\s*\S)/;
+// 中文店名最多 6 個字；英文店名 1～2 個單字（warehouse、Chemist Warehouse）
+const STORE = /^(?:去|到|在|上)?\s*([A-Za-z][A-Za-z0-9.'’&-]*(?:\s+[A-Za-z][A-Za-z0-9.'’&-]*)?|[^\s，,、]{1,6}?)\s*(?:上|去)?\s*(?=買\s*\S)/;
+// 「we買牛奶」「I 買」是在聊天，英文代名詞不是店名
+const EN_PRONOUN = /(?:^|\s)(?:i|we|he|she|they|you)(?:['’][a-z]*)?(?=\s|$)/i;
 const NOT_STORE = /剛|已|昨|有|沒|也|都|還|再|又|才|就|先|會|想|不|了|我|你|他|她|大家|要|得|記/;
 
 // 長度：英文 / 數字整個字算 1，空白不算（「Puriluna 夢境沐浴露 系列」= 8）
@@ -304,7 +307,7 @@ export function parseNaturalNote(raw) {
         sure = true;
         tags.push(c[1]);
         seg = seg.slice(c[0].length);
-      } else if (st && !NOT_STORE.test(st[1]) && !/^(?:帶|買)/.test(seg)) {
+      } else if (st && !NOT_STORE.test(st[1]) && !EN_PRONOUN.test(st[1]) && !/^(?:帶|買)/.test(seg)) {
         tags.push(st[1]);
         seg = seg.slice(st[0].length);
       }

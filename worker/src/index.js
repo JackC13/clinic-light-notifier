@@ -11,6 +11,7 @@ import {
 import { loadConfig, onReading, onFailure, onDetail, isExpired, title, keepIfWaiting, CHECKIN_NOTE } from "./monitor.js";
 import { formatWhen } from "./when.js";
 import { logHistory, historyReply, recentHistoryText } from "./history.js";
+import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
 const MAX_PER_TICK = 30;
@@ -68,6 +69,8 @@ async function handleEvent(event, env, origin) {
       cmd = { cmd: "ai", text: stripped.trim() };
     } else {
       cmd = parseCommand(m.text);
+      // 規則認不出、但看起來像要記的事：請 AI 判斷（群組、一對一都做；引用訊息的交給小弟）
+      if (!cmd && !m.quotedMessageId && captureOptions(env) && looksLikeNote(m.text)) cmd = { cmd: "capture", text: m.text.trim() };
       // 一對一聊天：不是指令的話都交給 AI
       if (!cmd && src.type === "user" && aiProvider(env)) cmd = { cmd: "ai", text: m.text.trim() };
     }
@@ -90,6 +93,7 @@ async function handleEvent(event, env, origin) {
   const allowed = allowedChats(env);
   if (allowed.length === 0) {
     if (cmd.cmd === "number" || cmd.cmd === "image" || cmd.cmd === "audio") return;
+    if (cmd.cmd === "capture" && src.type !== "user") return;
     return reply(env, event.replyToken,
       `🔒 尚未設定授權聊天室。\n這個聊天室的 ID：\n${chatId}\n請加到 ALLOWED_CHAT_IDS 後重新部署。`);
   }
@@ -131,6 +135,7 @@ async function runCommand(cmd, ctx) {
     case "delete": return deleteByIds(cmd.ids, ctx);
     case "label": return setLabel(cmd, ctx);
     case "ai": return aiChat(cmd, ctx);
+    case "capture": return capture(cmd, ctx);
     case "remind": return remind(cmd, ctx);
     case "remindList": return remindList(ctx);
     case "remindCancel": return remindCancel(cmd.id, ctx);
@@ -657,6 +662,8 @@ async function noteAdd(cmd, ctx) {
   const photoQuick = ids.slice(0, 8).map((id, i) =>
     quickPostback(ids.length > 1 ? `📷 ${entries[i].text}` : "📷 附圖", { a: "photo", id }, `附圖給「${entries[i].text}」`));
   if (!cmd.natural) return notesReply(ctx, head, photoQuick);
+  // AI 判斷記下的：講清楚是小弟記的，按鈕消失後也能打字刪掉
+  if (cmd.viaAi) head = `🤖 ${head}\n記錯了按「撤銷」，或輸入：刪除 ${ids.join(" ")}`;
 
   // 口語觸發：簡短回覆，附「撤銷」與「完成」按鈕（快速回覆最多 13 個）
   const doneQuick = ids.slice(0, 4).map((id, i) => quickText(`✔️ 完成 #${id} ${entries[i].text}`, `完成 ${id}`));
@@ -749,6 +756,28 @@ async function noteClear(cmd, ctx) {
     : await db.prepare("DELETE FROM notes WHERE chat_id = ?").bind(ctx.chatId).run();
   const what = cmd.category ? `「${catOf(cmd.category).name}」` : "全部記事";
   return r.meta.changes ? `🗑 已清空${what}（${r.meta.changes} 筆）` : `${what}本來就是空的`;
+}
+
+// ── AI 判斷口語記事 ──
+
+/**
+ * 只問 AI「這句要不要記」。不記、超過上限、AI 失敗：
+ *   群組安靜不回（跟以前一樣），一對一照舊交給小弟聊天
+ */
+async function capture(cmd, ctx) {
+  const fallback = () => (ctx.isDirect && aiProvider(ctx.env) ? aiChat({ cmd: "ai", text: cmd.text }, ctx) : null);
+  let found = null;
+  try {
+    if (await captureQuota(ctx)) {
+      const system = buildCapturePrompt(ctx.now);
+      const raw = await chat(ctx.env, system, [{ role: "user", content: cmd.text }], [], captureOptions(ctx.env));
+      found = parseCapture(raw);
+    }
+  } catch (e) {
+    console.error("capture:", e);
+  }
+  if (!found) return fallback();
+  return noteAdd({ cmd: "noteAdd", ...found, natural: true, viaAi: true }, ctx);
 }
 
 // ── AI 小幫手 ──
@@ -872,6 +901,7 @@ async function aiChat(cmd, ctx) {
     reminders: rems.map((r) => `#${r.id} ${formatWhen(r.due_at, ctx.now)} ${r.text}`).join("；"),
     trackings: tracks.map((t) => `${title(t)} ${t.my_number} 號，目前 ${t.last_number ?? "未開始"}`).join("；"),
     history: await recentHistoryText(ctx),
+    direct: ctx.isDirect,
   });
   const messages = [...hist.reverse(), { role: "user", content: cmd.text.slice(0, 2000) }];
   // Claude 要求第一則是 user
