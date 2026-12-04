@@ -54,7 +54,7 @@ test("capture: 只用免費的 Gemini，付費的 Claude 要明確同意", () =>
   assert.equal(captureOptions({ ANTHROPIC_API_KEY: "a" }), null);
   assert.equal(captureOptions({ ANTHROPIC_API_KEY: "a", AI_CAPTURE: "claude" }).provider, "claude");
   assert.equal(captureOptions({ ANTHROPIC_API_KEY: "a", GEMINI_API_KEY: "g" }).provider, "gemini");
-  assert.equal(captureOptions({ GEMINI_API_KEY: "g" }).model, "gemini-flash-lite-latest");
+  assert.equal(captureOptions({ GEMINI_API_KEY: "g" }).model, "gemini-3.5-flash-lite");
   assert.equal(captureOptions({ GEMINI_API_KEY: "g", AI_CAPTURE: "off" }), null);
 });
 
@@ -110,15 +110,15 @@ async function send(t, env, text, { type = "group", ai = () => '{"record":false}
 
 const makeEnv = (o = {}) => ({ LINE_CHANNEL_SECRET: "s", ALLOWED_CHAT_IDS: "C1", GEMINI_API_KEY: "g", DB: d1(), ...o });
 const stored = (env) => env.DB.raw.prepare("SELECT category, text FROM notes ORDER BY id").all().map((n) => `${n.category}:${n.text}`);
-const yes = () => '{"record":true,"at":"","notes":[{"category":"other","title":"哥的奶瓶","store":""}]}';
+const yes = () => '{"record":true,"at":"","notes":[{"category":"buy","title":"衛生紙","store":""}]}';
 
 test("webhook: 群組由 AI 記下，回覆確認與刪除方法", async (t) => {
   const env = makeEnv();
-  const { replies, calls } = await send(t, env, "哥的奶瓶要記得", { ai: yes });
+  const { replies, calls } = await send(t, env, "衛生紙沒了", { ai: yes });
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /gemini-flash-lite-latest/);
-  assert.deepEqual(stored(env), ["other:哥的奶瓶"]);
-  assert.equal(replies[0].text, "🤖 已記下 📌 其他：#1 哥的奶瓶\n記錯了按「撤銷」，或輸入：刪除 1");
+  assert.match(calls[0].url, /gemini-3\.5-flash-lite:/);
+  assert.deepEqual(stored(env), ["buy:衛生紙"]);
+  assert.equal(replies[0].text, "🤖 已記下 🛒 買：#1 衛生紙\n記錯了按「撤銷」，或輸入：刪除 1");
   assert.equal(replies[0].quickReply.items[0].action.label, "↩️ 撤銷");
   await send(t, env, "刪除 1");
   assert.deepEqual(stored(env), []);
@@ -155,7 +155,7 @@ test("webhook: 沒授權的群組不會送去 AI", async (t) => {
 
 test("webhook: 一對一先判斷，不記就照舊交給小弟", async (t) => {
   const env = makeEnv();
-  const hit = await send(t, env, "哥的奶瓶要記得", { type: "user", ai: yes });
+  const hit = await send(t, env, "衛生紙沒了", { type: "user", ai: yes });
   assert.equal(hit.calls.length, 1);
   assert.match(hit.replies[0].text, /^🤖 已記下/);
   const miss = await send(t, env, "我要去洗澡", {

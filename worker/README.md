@@ -136,7 +136,7 @@ npm run deploy
 | 名稱 | 預設 | 說明 |
 |---|---|---|
 | `AI_CAPTURE` | （空） | `off` 關閉；`claude` 改用 Claude（按用量收費） |
-| `AI_CAPTURE_MODEL` | `gemini-flash-lite-latest` | 判斷用的模型 |
+| `AI_CAPTURE_MODEL` | `gemini-3.5-flash-lite` | 判斷用的模型 |
 | `AI_CAPTURE_DAILY_LIMIT` | `100` | 全部聊天室合計每天最多判斷幾次 |
 
 #### 📷 看照片

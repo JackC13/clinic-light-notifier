@@ -3,14 +3,14 @@
 //
 // 設定（wrangler.toml [vars]）：
 //   AI_CAPTURE              ""（預設，只用 Gemini 免費額度）| "claude"（同意用付費的 Claude）| "off"
-//   AI_CAPTURE_MODEL        預設 gemini-flash-lite-latest
+//   AI_CAPTURE_MODEL        預設 gemini-3.5-flash-lite
 //   AI_CAPTURE_DAILY_LIMIT  全部聊天室合計每天最多判斷幾次，預設 100
 
 import { QUESTION } from "./commands.js";
 import { parseTaipeiTime } from "./ai.js";
 import { formatWhen, local } from "./when.js";
 
-const DEFAULT_MODEL = "gemini-flash-lite-latest";
+const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 const DEFAULT_DAILY_LIMIT = 100;
 const MAX_LENGTH = 60;
 const MAX_NOTES = 5;
