@@ -77,6 +77,11 @@ export function parseCommand(raw, now = Date.now()) {
 
   if (["列表", "清單", "list"].includes(key) && tokens.length === 0) return { cmd: "list" };
 
+  // ── 授權管理（只有 ALLOWED_CHAT_IDS 的聊天室能用） ──
+  if (text === "授權列表") return { cmd: "authList" };
+  const ar = text.match(/^移除授權\s*#?(\d+)$/);
+  if (ar) return { cmd: "authRemove", id: parseInt(ar[1], 10) };
+
   // ── 提醒 ──
   if (/^(?:提醒|看提醒|提醒列表|提醒清單|列出提醒)$/.test(text)) return { cmd: "remindList" };
   const rc = text.match(/^(?:取消|刪除)\s*提醒\s*#?(\d+)$/);

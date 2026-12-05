@@ -11,6 +11,10 @@ import {
 import { loadConfig, onReading, onFailure, onDetail, isExpired, title, keepIfWaiting, CHECKIN_NOTE } from "./monitor.js";
 import { formatWhen } from "./when.js";
 import { logHistory, historyReply, recentHistoryText } from "./history.js";
+import {
+  familyChats, isInvited, invitedPush, invitedAiLimit, parseInvite, isRightCode, tryJoin,
+  authList, authRemove, mutedChats, PUSH_OFF,
+} from "./access.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
@@ -46,10 +50,6 @@ export default {
 };
 
 // ───────────────────────── 事件 ─────────────────────────
-
-function allowedChats(env) {
-  return String(env.ALLOWED_CHAT_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-}
 
 async function handleEvent(event, env, origin) {
   const src = event.source ?? {};
@@ -88,18 +88,29 @@ async function handleEvent(event, env, origin) {
       return;
     }
   }
-  if (!cmd) return;
+  const code = event.type === "message" && event.message?.type === "text" ? parseInvite(event.message.text) : null;
+  if (!cmd && !code) return;
 
-  const allowed = allowedChats(env);
-  if (allowed.length === 0) {
+  const family = familyChats(env);
+  if (family.length === 0) {
+    if (!cmd) return;
     if (cmd.cmd === "number" || cmd.cmd === "image" || cmd.cmd === "audio") return;
     if (cmd.cmd === "capture" && src.type !== "user") return;
     return reply(env, event.replyToken,
       `🔒 尚未設定授權聊天室。\n這個聊天室的 ID：\n${chatId}\n請加到 ALLOWED_CHAT_IDS 後重新部署。`);
   }
-  if (!allowed.includes(chatId)) return;
+  // 授權名單 = ALLOWED_CHAT_IDS（家人）＋邀請碼加入的聊天室。其他聊天室只認邀請碼，其餘一律安靜、不送 AI
+  const invited = !family.includes(chatId);
+  if (invited && !(await isInvited(env, chatId))) {
+    if (code) await tryJoin(env, { chatId, userId: src.userId, replyToken: event.replyToken, code, now: Date.now() });
+    return;
+  }
+  // 已授權的聊天室又打一次邀請碼：回一聲就好，邀請碼不要送去 AI
+  if (code && isRightCode(env, code)) return reply(env, event.replyToken, "✅ 這個聊天室已經可以使用了，輸入「說明」看用法");
+  if (!cmd) return;
 
-  const ctx = { env, origin, chatId, userId: src.userId ?? "", isDirect: src.type === "user", now: Date.now(), tables: new Map() };
+  const ctx = { env, origin, chatId, userId: src.userId ?? "", isDirect: src.type === "user", now: Date.now(), tables: new Map(),
+    invited, canPush: !invited || invitedPush(env) };
   let out;
   try {
     out = await runCommand(cmd, ctx);
@@ -110,9 +121,19 @@ async function handleEvent(event, env, origin) {
   if (out) await reply(env, event.replyToken, out);
 }
 
+/** 會用到推播的操作（看診追蹤、定時提醒）；帶日期的記事和 AI 動作另外在各自的地方擋 */
+function needsPush(cmd) {
+  if (cmd.cmd === "postback") return ["h", "p", "s"].includes(cmd.data?.a);
+  return ["add", "addUrl", "guide", "remind"].includes(cmd.cmd);
+}
+
 async function runCommand(cmd, ctx) {
+  if (!ctx.canPush && needsPush(cmd)) return PUSH_OFF;
+  if (ctx.invited && (cmd.cmd === "authList" || cmd.cmd === "authRemove")) return "🔒 這個指令只有管理者的聊天室可以用";
   switch (cmd.cmd) {
-    case "help": return textMsg(HELP, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明")]);
+    case "authList": return authList(ctx);
+    case "authRemove": return authRemove(cmd.id, ctx);
+    case "help": return textMsg(ctx.canPush ? HELP : `${PUSH_OFF}\n\n${HELP}`, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明")]);
     case "noteHelp": return textMsg(NOTE_HELP, [
       quickText("📝 看記事", "記事"), quickText("🛒 買什麼", "記事 買"), quickText("🎒 帶什麼", "記事 帶"),
       quickText("✈️ 出國", "記事 出國"), quickText("☰ 選單", "選單"),
@@ -650,7 +671,9 @@ async function noteAdd(cmd, ctx) {
   // 回覆附上編號，不用再查一次就能「完成 12」
   let head = `已記下 ${group((e) => `#${e.id} ${e.text}`).join("｜")}`;
   if (cmd.remindAt) {
-    if (cmd.remindAt <= ctx.now + 30_000) {
+    if (!ctx.canPush) {
+      head += `\n${PUSH_OFF}`;
+    } else if (cmd.remindAt <= ctx.now + 30_000) {
       head += `\n（${formatWhen(cmd.remindAt, ctx.now)} 已經過了，沒有設提醒）`;
     } else {
       await db.prepare("INSERT INTO reminders (chat_id, text, due_at, note_ids, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -765,10 +788,12 @@ async function noteClear(cmd, ctx) {
  *   群組安靜不回（跟以前一樣），一對一照舊交給小弟聊天
  */
 async function capture(cmd, ctx) {
-  const fallback = () => (ctx.isDirect && aiProvider(ctx.env) ? aiChat({ cmd: "ai", text: cmd.text }, ctx) : null);
+  const fallback = () => (ctx.isDirect && aiProvider(ctx.env) ? aiChat({ cmd: "ai", text: cmd.text, skipQuota: counted }, ctx) : null);
   let found = null;
+  // 受邀聊天室算在自己的 AI 次數裡，不佔家人的口語判斷額度
+  let counted = false;
   try {
-    if (await captureQuota(ctx)) {
+    if (ctx.invited ? (counted = !(await aiQuota(ctx))) : await captureQuota(ctx)) {
       const system = buildCapturePrompt(ctx.now);
       const raw = await chat(ctx.env, system, [{ role: "user", content: cmd.text }], [], captureOptions(ctx.env));
       found = parseCapture(raw);
@@ -830,10 +855,11 @@ async function onVoice(cmd, ctx) {
 /** 每日 AI 次數上限，避免誤觸燒錢；超過回傳提示文字 */
 async function aiQuota(ctx) {
   const db = ctx.env.DB;
-  const limit = parseInt(ctx.env.AI_DAILY_LIMIT ?? "200", 10);
+  const limit = ctx.invited ? invitedAiLimit(ctx.env) : parseInt(ctx.env.AI_DAILY_LIMIT ?? "200", 10);
   const day = new Date(ctx.now + 8 * 3600_000).toISOString().slice(0, 10);
   const key = `ai_count:${ctx.chatId}:${day}`;
   const used = parseInt((await db.prepare("SELECT value FROM kv WHERE key = ?").bind(key).first())?.value ?? "0", 10);
+  if (used >= limit && ctx.invited) return `🤖 今天的 AI 次數用完了（受邀聊天室每天 ${limit} 次），明天再來吧。記事指令還是可以用`;
   if (used >= limit) return `🤖 今天已經叫我 ${used} 次了，達到上限（AI_DAILY_LIMIT=${limit}），明天再來吧`;
   await db.prepare("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)").bind(key, String(used + 1), ctx.now).run();
   return null;
@@ -917,6 +943,7 @@ async function aiChat(cmd, ctx) {
 
   // 執行 AI 要求的動作（只有新增記事 / 提醒）
   const done = [], noteIds = [], quick = [];
+  let pushRefused = false;
   for (const a of out.actions) {
     try {
       if (a?.type === "note" && a.text) {
@@ -929,13 +956,18 @@ async function aiChat(cmd, ctx) {
         await logHistory(ctx, noteHist("add", [{ id, category, text }]));
         let line = `📝 ${catOf(category).icon} ${catOf(category).name}：${text}（#${id}）`;
         const at = parseTaipeiTime(a.at);
-        if (at && at > ctx.now + 30_000) {
+        if (at && !ctx.canPush) pushRefused = true;
+        else if (at && at > ctx.now + 30_000) {
           await db.prepare("INSERT INTO reminders (chat_id, text, due_at, note_ids, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
             .bind(ctx.chatId, `${catOf(category).icon} ${catOf(category).name}：${text}`, at, String(id), ctx.userId, ctx.now).run();
           line += ` ⏰ ${formatWhen(at, ctx.now)}`;
         }
         done.push(line);
       } else if (a?.type === "remind" && a.text) {
+        if (!ctx.canPush) {
+          pushRefused = true;
+          continue;
+        }
         const at = parseTaipeiTime(a.at);
         if (!at || at <= ctx.now + 30_000) continue;
         const text = String(a.text).slice(0, 60);
@@ -958,6 +990,7 @@ async function aiChat(cmd, ctx) {
     db.prepare("DELETE FROM ai_history WHERE created_at < ?").bind(ctx.now - AI_HISTORY_TTL),
   ]);
 
+  if (pushRefused) done.push(PUSH_OFF);
   const text = done.length ? `${replyText}\n\n${done.join("\n")}` : replyText;
   return textMsg(`🤖 ${text}`, quick);
 }
@@ -1160,7 +1193,8 @@ export async function tick(env, now) {
       .bind(chat).all();
     if (bring.length) msgs.push(`🎒 記得帶：${bring.map((n) => n.text).join("、")}`);
   }
-  await Promise.allSettled([...byChat].map(([chat, msgs]) => push(env, chat, msgs)));
+  const muted = byChat.size ? await mutedChats(env) : new Set();
+  await Promise.allSettled([...byChat].filter(([chat]) => !muted.has(chat)).map(([chat, msgs]) => push(env, chat, msgs)));
 }
 
 const merge = (a, b) => ({ ...a, ...b, update: { ...a.update, ...b.update }, messages: [...a.messages, ...b.messages] });
