@@ -2,7 +2,7 @@
 //   fetch     : 接收 LINE webhook，處理群組指令與按鈕
 //   scheduled : 每分鐘檢查到期的追蹤，抓燈號、推播
 
-import { parseCommand, HELP, NOTE_HELP, NOTE_CATEGORIES, AI_HELP } from "./commands.js";
+import { parseCommand, parseBulkDone, HELP, NOTE_HELP, NOTE_CATEGORIES, AI_HELP } from "./commands.js";
 import { verifySignature, reply, push, textMsg, quickPostback, quickText, getContent, imageMsg, quickCamera, quickCameraRoll, showLoading } from "./line.js";
 import { aiProvider, chat, parseAiOutput, parseTaipeiTime, buildSystemPrompt, transcribe, toBase64 } from "./ai.js";
 import {
@@ -16,6 +16,7 @@ import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captur
 const MAX_ACTIVE_PER_CHAT = 10;
 const MAX_PER_TICK = 30;
 const PENDING_TTL = 10 * 60_000;
+const BULK_TTL = 5 * 60_000;             // 整類完成的確認卡有效時間
 
 export default {
   async fetch(request, env, ctx) {
@@ -66,7 +67,7 @@ async function handleEvent(event, env, origin) {
         .filter((x) => x.isSelf)
         .sort((a, b) => b.index - a.index)
         .reduce((t, x) => t.slice(0, x.index) + t.slice(x.index + x.length), m.text);
-      cmd = { cmd: "ai", text: stripped.trim() };
+      cmd = parseBulkDone(stripped) ?? { cmd: "ai", text: stripped.trim() };
     } else {
       cmd = parseCommand(m.text);
       // 規則認不出、但看起來像要記的事：請 AI 判斷（群組、一對一都做；引用訊息的交給小弟）
@@ -131,6 +132,7 @@ async function runCommand(cmd, ctx) {
     case "noteAdd": return noteAdd(cmd, ctx);
     case "noteDone": return noteDone(cmd, ctx);
     case "noteClear": return noteClear(cmd, ctx);
+    case "noteBulkDone": return noteBulkAsk(cmd, ctx);
     case "noteEdit": return noteEdit(cmd, ctx);
     case "delete": return deleteByIds(cmd.ids, ctx);
     case "label": return setLabel(cmd, ctx);
@@ -342,6 +344,7 @@ async function onPostback(d, ctx) {
   if (d.a === "p") return guide({ hosp: d.h, ampm: d.p, number: d.n }, ctx);
   if (d.a === "photo") return photoAsk(Number(d.id), ctx);
   if (d.a === "hint") return HINTS[d.k] ?? null;
+  if (d.a === "bulk") return noteBulkAnswer(d, ctx);
   if (d.a === "undo" && Array.isArray(d.ids) && d.ids.length) {
     const ids = d.ids.map(Number).filter(Number.isInteger).slice(0, 20);
     const marks = ids.map(() => "?").join(",");
@@ -758,6 +761,72 @@ async function noteClear(cmd, ctx) {
   return r.meta.changes ? `🗑 已清空${what}（${r.meta.changes} 筆）` : `${what}本來就是空的`;
 }
 
+// ── 口語整類完成：先出確認卡，按「確定」才刪 ──
+
+async function noteBulkAsk({ category, sub }, ctx) {
+  const db = ctx.env.DB;
+  const { results: all } = await db.prepare("SELECT * FROM notes WHERE chat_id = ? ORDER BY id").bind(ctx.chatId).all();
+  let rows = category ? all.filter((n) => n.category === category) : all;
+  // 「出國要買的」只算「買…」開頭的，「出國要帶的」是其餘的
+  if (sub) rows = rows.filter((n) => n.text.startsWith("買") === (sub === "buy"));
+  const cat = category ? catOf(category) : null;
+  const name = cat ? `${cat.icon} ${cat.name}${sub ? (sub === "buy" ? "（要買的）" : "（要帶的）") : ""}` : "全部記事";
+  if (!rows.length) return `${name}：目前沒有記事，不用清。`;
+
+  // 卡片上列了哪幾筆就只刪那幾筆；編號太多放不進 postback，存在 kv
+  const token = crypto.randomUUID();
+  await db.prepare("INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)")
+    .bind(`bulk:${ctx.chatId}:${token}`, JSON.stringify(rows.map((n) => n.id)), ctx.now).run();
+
+  const question = `要把 ${name} 的 ${rows.length} 項都標為完成嗎？`;
+  const list = NOTE_CATEGORIES.flatMap((c) => {
+    const items = rows.filter((n) => n.category === c.key).map((n) => `#${n.id} ${n.text}`);
+    return items.length ? [...(cat ? [] : [`${c.icon} ${c.name}`]), ...items] : [];
+  });
+  const button = (label, ok, style) => ({
+    type: "button", style, height: "sm",
+    action: { type: "postback", label, data: JSON.stringify({ a: "bulk", t: token, ok }), displayText: label },
+  });
+  return {
+    type: "flex",
+    altText: question,
+    contents: {
+      type: "bubble",
+      body: {
+        type: "box", layout: "vertical", spacing: "md",
+        contents: [
+          { type: "text", text: question, weight: "bold", wrap: true },
+          { type: "text", text: list.join("\n"), size: "sm", wrap: true },
+          { type: "text", text: "5 分鐘內有效", size: "xxs", color: "#888888" },
+        ],
+      },
+      footer: {
+        type: "box", layout: "horizontal", spacing: "sm",
+        contents: [button("取消", 0, "secondary"), button("確定", 1, "primary")],
+      },
+    },
+  };
+}
+
+async function noteBulkAnswer(d, ctx) {
+  const db = ctx.env.DB;
+  const key = `bulk:${ctx.chatId}:${d.t}`;
+  const pending = await db.prepare("SELECT value, updated_at FROM kv WHERE key = ?").bind(key).first();
+  // 先刪掉再動作：連按兩次、兩個人同時按都只有一次有效
+  const taken = pending && (await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run()).meta.changes;
+  if (!taken || ctx.now - pending.updated_at > BULK_TTL) return "這張確認卡已經用過或過期了，要完成請再說一次。";
+  if (!d.ok) return "好，保留不動。";
+
+  // D1 每個查詢最多 100 個參數，記事最多就 100 筆：編號整包用 json_each 帶進去
+  const where = "chat_id = ? AND id IN (SELECT value FROM json_each(?))";
+  const { results: rows } = await db.prepare(`SELECT * FROM notes WHERE ${where}`).bind(ctx.chatId, pending.value).all();
+  if (!rows.length) return "這些項目已經都完成了。";
+  await deleteImages(ctx.env, rows);
+  await db.prepare(`DELETE FROM notes WHERE ${where}`).bind(ctx.chatId, pending.value).run();
+  await logHistory(ctx, noteHist("done", rows));
+  return notesReply(ctx, `✔️ 完成 ${rows.length} 項：${rows.map((n) => n.text).join("、")}`);
+}
+
 // ── AI 判斷口語記事 ──
 
 /**
@@ -818,7 +887,7 @@ async function onVoice(cmd, ctx) {
 
   let next = parseCommand(text, ctx.now);
   if (ctx.isDirect) next ??= { cmd: "ai", text };
-  else if (mode !== "all" && next?.cmd !== "ai") return null;   // 群組：沒叫小弟就當沒聽到
+  else if (mode !== "all" && next?.cmd !== "ai" && !next?.called) return null;   // 群組：沒叫小弟就當沒聽到
   if (!next || next.cmd === "audio" || next.cmd === "number") return null;
   if (next.cmd === "ai") next.skipQuota = true;                    // 聽寫已經算過一次
 
@@ -1122,6 +1191,7 @@ export async function tick(env, now) {
   const cfg = loadConfig(env);
   await env.DB.prepare("DELETE FROM pending WHERE expires_at < ?").bind(now).run();
   await env.DB.prepare("DELETE FROM pending_photo WHERE expires_at < ?").bind(now).run();
+  await env.DB.prepare("DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?").bind(now - BULK_TTL).run();
   // 每小時清一次舊資料：歷史保留 1 年、照片編號保留 1 天
   if (now % 3_600_000 < 60_000) {
     await env.DB.batch([

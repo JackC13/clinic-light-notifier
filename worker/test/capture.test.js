@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { parseCommand } from "../src/commands.js";
+import { parseCommand, parseBulkDone } from "../src/commands.js";
 import { buildSystemPrompt } from "../src/ai.js";
 import { looksLikeNote, parseCapture, captureOptions } from "../src/capture.js";
 import worker from "../src/index.js";
@@ -83,7 +83,7 @@ function d1() {
 }
 
 /** 傳一句話給 webhook；ai 是假 AI（回傳字串，或丟錯）。回傳機器人的回覆與 AI 呼叫紀錄 */
-async function send(t, env, text, { type = "group", ai = () => '{"record":false}' } = {}) {
+async function send(t, env, text, { type = "group", ai = () => '{"record":false}', postback = null, mention = null } = {}) {
   const replies = [], calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const u = String(url);
@@ -98,7 +98,10 @@ async function send(t, env, text, { type = "group", ai = () => '{"record":false}
   });
   t.mock.method(console, "error", () => {});
   const source = type === "user" ? { type, userId: "C1" } : { type, groupId: "C1", userId: "U1" };
-  const body = JSON.stringify({ events: [{ type: "message", replyToken: "r", source, message: { type: "text", text } }] });
+  const event = postback
+    ? { type: "postback", replyToken: "r", source, postback: { data: postback } }
+    : { type: "message", replyToken: "r", source, message: { type: "text", text, ...(mention ? { mention } : {}) } };
+  const body = JSON.stringify({ events: [event] });
   const pending = [];
   await worker.fetch(new Request("https://x/webhook", {
     method: "POST", body, headers: { "x-line-signature": createHmac("sha256", "s").update(body).digest("base64") },
@@ -163,4 +166,102 @@ test("webhook: 一對一先判斷，不記就照舊交給小弟", async (t) => {
   });
   assert.equal(miss.calls.length, 2);
   assert.equal(miss.replies[0].text, "🤖 去吧");
+});
+
+// ── 整類完成 ──
+
+const BULK = [
+  ["出國的都可以完成了", "trip"], ["出國的都完成了", "trip"], ["出國的都好了", "trip"], ["出國的東西都帶了", "trip"],
+  ["出國的都完成了喔！", "trip"], ["出國的，都搞定了", "trip"], ["記事出國的都完成了", "trip"], ["幫我把出國的都完成", "trip"], ["可以把出國的都完成了", "trip"],
+  ["買的都買好了", "buy"], ["要買的都買了", "buy"], ["要買的東西都買齊了", "buy"],
+  ["帶的都帶了", "bring"], ["要帶的都好了", "bring"], ["做的都做完了", "todo"],
+  ["待辦事項都完成了", "todo"], ["其他的都可以刪掉了", "other"],
+  ["全部都完成了", null], ["全部完成了", null], ["所有的記事都好了", null], ["記事全部完成了", null],
+];
+
+const NOT_BULK = [
+  "出國的都完成了嗎", "出國的都完成了？", "出國的都好了沒", "要帶的都帶了沒", "出國的都完成了吧", "出國要帶什麼",
+  "出國的都還沒好", "出國的都不用帶了", "出國的都要帶", "買的都可以買了", "出國的朋友都回來了", "出國的照片都好了",
+  "昨天出國的東西都帶了", "他買的都好了", "出國的都好了我們走吧", "出國都好了", "全部都好了", "都完成了", "好了",
+  "衛生紙都用完了", "作業都做完了", "買了晚餐",
+];
+
+test("bulk: 認得整類完成的說法", () => {
+  for (const [text, category] of BULK) {
+    const cmd = parseCommand(text);
+    assert.equal(cmd?.cmd, "noteBulkDone", text);
+    assert.equal(cmd.category, category, text);
+    assert.equal(looksLikeNote(text), false, text);
+  }
+  assert.equal(parseBulkDone("出國要買的都買好了").sub, "buy");
+  assert.equal(parseBulkDone("出國要帶的都帶了").sub, "bring");
+  assert.deepEqual(parseCommand("小弟 出國的都可以完成了"), { cmd: "noteBulkDone", category: "trip", called: true });
+});
+
+test("bulk: 問句、閒聊、講別的事不觸發", () => {
+  for (const text of NOT_BULK) assert.equal(parseBulkDone(text), null, text);
+});
+
+test("bulk: 講做完沒的句子不會交給 AI 記成記事", () => {
+  for (const t of ["要帶的都好了沒", "要帶的都好了吧", "要做的都做完了沒", "出國要帶的都準備好了沒", "出國的都要完成了吧", "要帶的全部都帶了啦我跟你說"]) {
+    assert.equal(parseBulkDone(t), null, t);
+    assert.equal(looksLikeNote(t), false, t);
+  }
+  assert.equal(looksLikeNote("衛生紙都用完了要買"), true);
+});
+
+const seed = (env, list) => list.forEach(([category, text], i) =>
+  env.DB.raw.prepare("INSERT INTO notes (chat_id, category, text, created_at) VALUES ('C1', ?, ?, ?)").run(category, text, i));
+const buttons = (msg) => Object.fromEntries(msg.contents.footer.contents.map((b) => [b.action.label, b.action.data]));
+const TRIP = [["trip", "護照"], ["trip", "轉接頭"], ["buy", "牛奶"]];
+
+test("webhook: 整類完成先出確認卡，按確定才刪，而且只能按一次", async (t) => {
+  const env = makeEnv();
+  seed(env, TRIP);
+  const ask = await send(t, env, "出國的都可以完成了", { ai: yes });
+  assert.equal(ask.calls.length, 0);
+  assert.equal(ask.replies[0].altText, "要把 ✈️ 出國 的 2 項都標為完成嗎？");
+  assert.equal(ask.replies[0].contents.body.contents[1].text, "#1 護照\n#2 轉接頭");
+  assert.equal(stored(env).length, 3);
+
+  seed(env, [["trip", "出卡後才加的"]]);
+  const { 確定: data } = buttons(ask.replies[0]);
+  assert.ok(data.length <= 300);
+  const ok = await send(t, env, null, { postback: data });
+  assert.match(ok.replies[0].text, /^✔️ 完成 2 項：護照、轉接頭/);
+  assert.deepEqual(stored(env), ["buy:牛奶", "trip:出卡後才加的"]);
+  const again = await send(t, env, null, { postback: data });
+  assert.match(again.replies[0].text, /用過或過期/);
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM history WHERE action = 'done'").get().n, 2);
+});
+
+test("webhook: 確認卡按取消、過期、別的群組按都不刪", async (t) => {
+  const env = makeEnv({ ALLOWED_CHAT_IDS: "C1,C2" });
+  seed(env, TRIP);
+  const card = async () => buttons((await send(t, env, "出國的都完成了")).replies[0]);
+
+  const a = await card();
+  assert.equal((await send(t, env, null, { postback: a.取消 })).replies[0].text, "好，保留不動。");
+  assert.match((await send(t, env, null, { postback: a.確定 })).replies[0].text, /用過或過期/);
+
+  const b = await card();
+  env.DB.raw.prepare("UPDATE kv SET updated_at = updated_at - ? WHERE key LIKE 'bulk:%'").run(5 * 60_000 + 1000);
+  assert.match((await send(t, env, null, { postback: b.確定 })).replies[0].text, /用過或過期/);
+
+  const c = await card();
+  env.DB.raw.prepare("UPDATE kv SET key = replace(key, ':C1:', ':C2:') WHERE key LIKE 'bulk:%'").run();
+  assert.match((await send(t, env, null, { postback: c.確定 })).replies[0].text, /用過或過期/);
+  assert.equal(stored(env).length, 3);
+});
+
+test("webhook: 全部完成 100 筆、空分類、@機器人", async (t) => {
+  const env = makeEnv();
+  assert.equal((await send(t, env, "出國的都好了")).replies[0].text, "✈️ 出國：目前沒有記事，不用清。");
+  seed(env, Array.from({ length: 100 }, (_, i) => ["other", `項目${i}`]));
+  const mention = { mentionees: [{ index: 0, length: 4, isSelf: true }] };
+  const ask = await send(t, env, "@bot 全部都完成了", { mention });
+  assert.equal(ask.calls.length, 0);
+  assert.equal(ask.replies[0].altText, "要把 全部記事 的 100 項都標為完成嗎？");
+  await send(t, env, null, { postback: buttons(ask.replies[0]).確定 });
+  assert.deepEqual(stored(env), []);
 });
