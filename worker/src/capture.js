@@ -6,7 +6,7 @@
 //   AI_CAPTURE_MODEL        預設 gemini-3.5-flash-lite
 //   AI_CAPTURE_DAILY_LIMIT  全部聊天室合計每天最多判斷幾次，預設 100
 
-import { QUESTION } from "./commands.js";
+import { QUESTION, parseBulkDone } from "./commands.js";
 import { parseTaipeiTime } from "./ai.js";
 import { formatWhen, local } from "./when.js";
 
@@ -30,11 +30,14 @@ const HINT = /買|帶|記得|記一下|記起來|幫我記|別忘|不要忘|要|
 // 已經發生的事
 const PAST = /昨天|昨晚|前天|上次|上週|上禮拜|剛剛|剛才|之前|已經|(?:買|帶|拿|繳|訂|領|寄|付|換|修|洗|丟)(?:到|好|完)?了|買的|訂的/;
 
+// 「…都好了 / 都完成了沒 / 都帶了吧」是在講做完了沒，不是新的記事
+const DONE_TALK = /(?:都|全部)\s*(?:已經|可以|能|要(?=完成))?\s*(?:算)?\s*(?:完成|做完|做好|做了|辦完|辦好|買好|買完|買到|買齊|買了|帶好|帶齊|帶了|弄好|處理好|收好|準備好|搞定|好了|ok了|刪掉|清掉|清空|打勾|勾掉)/i;
+
 /** 便宜的預先過濾：短、不是問句、不是在講過去的事、有待辦類的字 */
 export function looksLikeNote(raw) {
   const text = String(raw ?? "").replace(/　/g, " ").trim();
   if (text.length < 3 || text.length > MAX_LENGTH || /https?:\/\//i.test(text)) return false;
-  if (QUESTION.test(text) || PAST.test(text)) return false;
+  if (QUESTION.test(text) || PAST.test(text) || DONE_TALK.test(text) || parseBulkDone(text)) return false;
   return HINT.test(text);
 }
 

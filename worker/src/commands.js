@@ -6,6 +6,7 @@
 //   燈號 王小明               只查目前燈號，不追蹤
 //   列表 / 取消 3 / 取消 全部 / 說明
 //   25                        選好診之後，回覆自己的號碼
+//   出國的都可以完成了          口語整類完成（先出確認卡）
 //
 // 不是指令的訊息回傳 null（群組閒聊不理會）
 
@@ -41,7 +42,11 @@ export function parseCommand(raw, now = Date.now()) {
   // AI 小幫手：「AI 明天要帶什麼」「問AI …」「小幫手 …」「小弟 …」「辦事小弟 …」「欸小弟 …」
   if (/^(?:誒|欸|ㄟ|诶|嘿|喂|嗨|哈囉|hi|hey|那個|問)?[\s,，~～]*\s*(?:ai|小幫手|辦事小弟|小弟)[!！~～?？]*$/i.test(text)) return { cmd: "ai", text: "" };
   const ai = text.match(/^(?:誒|欸|ㄟ|诶|嘿|喂|嗨|哈囉|hi|hey|那個|問)?[\s,，~～]*\s*(?:ai|AI|Ai|小幫手|辦事小弟|小弟(?!弟))(?:[\s:：,，、!！~～]+|(?=[^\x00-\x7F]))([\s\S]+)$/i);
-  if (ai) return { cmd: "ai", text: ai[1].trim() };
+  // 「小弟 出國的都完成了」：規則就能處理，不用花 AI（called = 有叫小弟，群組語音照樣回）
+  if (ai) {
+    const done = parseBulkDone(ai[1]);
+    return done ? { ...done, called: true } : { cmd: "ai", text: ai[1].trim() };
+  }
 
   // 歷史紀錄：「歷史」「歷史 記事」「追蹤紀錄」「歷史 牛奶」
   const hk = text.match(/^(?:(記事|追蹤|看診)\s*(?:歷史|紀錄|記錄)|(?:歷史|歷史紀錄|紀錄|記錄)\s*(記事|追蹤|看診)?)$/);
@@ -98,6 +103,10 @@ export function parseCommand(raw, now = Date.now()) {
 
   if (["說明", "help", "指令", "用法"].includes(key) && tokens.length === 0) return { cmd: "help" };
   if (["選單", "menu", "功能", "主選單", "目錄"].includes(key) && tokens.length === 0) return { cmd: "menu" };
+
+  // 整類完成要放在「記事 …」查詢前面（「記事全部完成了」）
+  const bulk = parseBulkDone(text);
+  if (bulk) return bulk;
 
   // ── 記事本 ──
   // 手機上常不打空格：「記買尿布」「記帶 健保卡」
@@ -381,6 +390,44 @@ function midRemindNote([, abroad, rawItem, verb]) {
   return { cmd: "noteAdd", entries: [{ category, text: text.slice(0, 30) }], natural: true };
 }
 
+// ── 口語整類完成：「出國的都可以完成了」「要買的都買了」「全部都完成了」 ──
+// 整句都要符合「哪一類 + 都 + 做好了」；問句、「…了沒」、前後多講別的事都不算。
+// 這裡只認出意思，真正刪除前會先出確認卡。
+const NOUN = "(?:東西|事情|事項|項目|記事|清單)";
+const BULK_SUBJECTS = [
+  ["trip", `出國(?:要)?(?<sub>帶|買)?(?:的${NOUN}?|${NOUN})`],
+  ["buy", `(?:(?:要)?買的${NOUN}?|採買(?:的)?${NOUN}?)`],
+  ["bring", `(?:要)?帶的${NOUN}?`],
+  ["todo", `(?:(?:要)?做的${NOUN}?|待辦(?:的)?${NOUN}?)`],
+  ["other", `其他(?:的${NOUN}?|${NOUN})`],
+];
+// 「可以…了」只接完成 / 刪掉：「都可以買了」是在說能去買了
+const BULK_DONE = "(?:(?:可以|能)?(?:算)?(?:完成|刪掉|刪除|清掉|清空|打勾|勾掉)了?"
+  + "|(?:已經)?(?:算)?(?:(?:做|買|帶|辦|弄|處理|收|準備|搞)(?:完|好|到|齊)了?|(?:做|買|帶|辦)了|完成了?|好了|搞定了?|ok了))";
+const BULK_LEAD = "^(?:好了?|那|欸|ok)?(?:(?:可以|請|麻煩)?(?:幫我)?把)?(?:記事(?:本)?(?:裡面?)?的?)?";
+const BULK_RES = BULK_SUBJECTS.map(([category, subject]) =>
+  [category, new RegExp(`${BULK_LEAD}${subject}(?:全部|全)?都?(?:已經)?${BULK_DONE}$`, "i")]);
+// 全部分類：只說「全部都好了」可能是在講別的（飯菜好了），沒提到「記事」就要有「完成」這類明確的字
+const BULK_ALL = [
+  new RegExp(`^(?:好了?|那|欸|ok)?(?:(?:全部|所有)(?:的)?記事(?:本)?|記事(?:本)?(?:裡面?)?(?:的)?(?:全部|全|所有)?(?:的${NOUN})?)(?:全部|全)?都?(?:已經)?${BULK_DONE}$`, "i"),
+  /^(?:好了?|那|欸|ok)?(?:全部|所有(?:的)?(?:東西|事情|事項|項目)?)(?:全部|全)?都?(?:已經)?(?:可以|能)?(?:算)?(?:完成|打勾|勾掉)了?$/i,
+];
+
+/** 回傳 { cmd: "noteBulkDone", category, sub? }；category = null 代表全部 */
+export function parseBulkDone(raw) {
+  const text = String(raw ?? "").replace(/　/g, " ").trim();
+  if (!text || text.length > 30 || QUESTION.test(text)) return null;
+  const t = text.replace(TRAILING, "").replace(/[\s，,]+/g, "");
+  if (BULK_ALL.some((re) => re.test(t))) return { cmd: "noteBulkDone", category: null };
+  for (const [category, re] of BULK_RES) {
+    const m = t.match(re);
+    if (!m) continue;
+    const sub = m.groups?.sub;
+    return { cmd: "noteBulkDone", category, ...(sub ? { sub: sub === "買" ? "buy" : "bring" } : {}) };
+  }
+  return null;
+}
+
 /** 「買」「買什麼」「要買的東西」「出國帶什麼」「待辦」→ 分類 key */
 function noteCategoryOf(raw) {
   let t = raw.replace(/[?？\s]/g, "").replace(/^要/, "").replace(/(?:什麼|甚麼|啥|東西|哪些|清單|列表|的)+$/, "").replace(/^要/, "");
@@ -441,6 +488,8 @@ export const NOTE_HELP = [
   "【完成、清空】",
   "▶ 完成 3　/　完成 3 5 7　/　刪除 3（一樣會刪掉）",
   "▶ 記事 清空 買　/　記事 清空（全部）",
+  "▶ 出國的都可以完成了／要買的都買了／全部都完成了",
+  "  整類完成：先列出項目，按「確定」才刪（5 分鐘內有效）",
   "",
   "【照片】",
   "▶ 記下後按「📷 附圖」，再拍照或選相簿",
