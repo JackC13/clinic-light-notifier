@@ -92,6 +92,20 @@ export async function getMemberName(env, chatId, userId) {
   }
 }
 
+/** 群組名稱或個人顯示名稱；多人聊天室沒有名稱、或拿不到時回傳 null。不佔推播額度 */
+export async function getChatName(env, chatId) {
+  if (chatId.startsWith("R")) return null;
+  const path = chatId.startsWith("C") ? `/v2/bot/group/${chatId}/summary` : `/v2/bot/profile/${chatId}`;
+  try {
+    const res = await fetch(apiBase(env) + path, { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body.groupName ?? body.displayName ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** 下載使用者傳來的圖片（原圖與預覽圖） */
 export async function getContent(env, messageId, preview = false) {
   const base = env.LINE_DATA_BASE || "https://api-data.line.me";

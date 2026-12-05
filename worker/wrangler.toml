@@ -24,7 +24,14 @@ THRESHOLDS = "10,5,2"
 # 最長追蹤時數，逾時自動移除
 MAX_HOURS = "8"
 
+# 邀請碼加入的聊天室（ALLOWED_CHAT_IDS 以外）
+# 每天最多用幾次 AI
+INVITED_AI_DAILY_LIMIT = "20"
+# 設 "on" 才開放看診追蹤通知、定時提醒（推播會用掉 LINE 每月額度）
+INVITED_PUSH = "off"
+
 # 機密用 wrangler secret put 設定，不要寫在這裡：
 #   LINE_CHANNEL_ACCESS_TOKEN
 #   LINE_CHANNEL_SECRET
 #   ALLOWED_CHAT_IDS   允許下指令的聊天室（群組 C… / 個人 U…），逗號分隔；沒設定時機器人只會回報聊天室 ID
+#   INVITE_CODE        邀請碼（選用）；沒設定就不能用邀請碼加入

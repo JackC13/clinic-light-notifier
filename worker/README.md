@@ -183,6 +183,40 @@ npm run deploy
 記錄的動作：記下、完成、刪除、撤銷、修改、清空記事；開始追蹤、取消追蹤、結束追蹤（到號或超時，由「🤖 系統」記錄）。
 名字用 LINE 的顯示名稱。小弟回答「誰買了牛奶」「什麼時候記的」也會參考這些紀錄。
 
+## 🔑 邀請碼：讓別人也能用
+
+設定 `INVITE_CODE` 之後，沒授權的群組或一對一聊天傳整句 `加入 邀請碼`（或 `邀請碼 邀請碼`）就能開始使用，
+不用改 `ALLOWED_CHAT_IDS`。名單存在 D1 的 `invited_chats`。
+
+- 前後空白、英文大小寫不計；邀請碼本身不能有空格。建議用長一點、不好猜的字串
+- 沒授權的聊天室傳其他訊息一律不回應，也不會送去 AI
+- 猜錯時回「邀請碼不對」；同一聊天室一天錯 5 次後不再回應（正確的碼也不收，台北時間隔天恢復）
+- 沒設定 `INVITE_CODE` 就不能加入新的聊天室；已經加入的照常可用，要停用請移除授權
+- 要先設好 `ALLOWED_CHAT_IDS`（沒設定時機器人只回報聊天室 ID）
+
+**管理指令**（只有 `ALLOWED_CHAT_IDS` 裡的聊天室能用；加入時不會通知，需要時自己查）：
+
+| 指令 | 說明 |
+|---|---|
+| `授權列表` | 受邀聊天室的編號、群組名稱 / 顯示名稱、ID 後 6 碼、加入時間 |
+| `移除授權 2` | 移除 #2，同時刪掉它的看診追蹤和提醒（記事、歷史保留）。對方知道邀請碼仍可再加入，要擋掉請換 `INVITE_CODE` |
+
+**受邀聊天室的限制**（保護免費額度；`ALLOWED_CHAT_IDS` 的聊天室不受影響）：
+
+| `[vars]` | 預設 | 說明 |
+|---|---|---|
+| `INVITED_AI_DAILY_LIMIT` | `20` | 每個聊天室每天的 AI 次數（小弟、語音、看照片、口語記事判斷都算） |
+| `INVITED_PUSH` | `off` | `on` 才開放看診追蹤通知和定時提醒。關閉時帶日期的記事只記下、不提醒 |
+
+**設定**（在 `worker/` 資料夾）：
+
+```bash
+nvm use
+npm run db:migrate                    # 建立 invited_chats 資料表（部署前先跑）
+npx wrangler secret put INVITE_CODE
+npm run deploy
+```
+
 ## 運作方式
 
 臺大的查詢頁 `ClinicCurrentLightNo` 內含驗證 token，`POST /WebReg/WebReg/DeptLightTable`
@@ -214,6 +248,7 @@ npx wrangler secret put ALLOWED_CHAT_IDS
 ```
 
 沒設定時，機器人除了回報聊天室 ID 之外什麼都不做。
+想讓其他人自己加入，見「邀請碼」。
 
 `secret put` 會問 `Enter a secret value:`，貼上對應的值後按 Enter（畫面不會顯示）。
 
