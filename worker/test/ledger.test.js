@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { parseCommand } from "../src/commands.js";
 import { looksLikeNote } from "../src/capture.js";
-import { fmtMoney, parseAmount, parseDay } from "../src/expenses.js";
+import { fmtMoney, parseAmount, parseDay, extractAmount } from "../src/expenses.js";
 import worker, { tick } from "../src/index.js";
 
 const NOW = Date.parse("2026-12-07T04:00:00Z");     // 台北 12/7（一）12:00
@@ -85,6 +85,122 @@ test("expense: 查詢、改、刪、幣別", () => {
   assert.equal(fmtMoney(3250), "$32.5");
   assert.equal(fmtMoney(123456, "AUD"), "A$1,234.56");
   assert.equal(parseAmount("32.555"), null);
+});
+
+// ── 自由格式：金額可以在前面、中間、後面，可帶幣別 ──
+
+const add = (t) => { const c = cmd(t); return c?.cmd === "expAdd" ? [c.cents, c.currency ?? null, c.title, c.category, c.day] : c; };
+const WOOL = "woolworths 牛奶、吐司、奶油、百香果淋醬、藍莓";
+
+test("expense: 花費／記帳 後面接金額就是新增（Jack 回報的那句）", () => {
+  assert.deepEqual(add("花費 woolworths 牛奶,吐司,奶油,百香果淋醬,藍莓 539台幣"), [53900, "TWD", WOOL, "food", null]);
+  assert.deepEqual(add("記帳 woolworths 539"), [53900, null, "woolworths", "daily", null]);
+  assert.deepEqual(add("剛剛花了 120 停車"), [12000, null, "停車", "transport", null]);
+  assert.deepEqual(add("付了 50 咖啡"), [5000, null, "咖啡", "food", null]);
+  assert.deepEqual(add("花了 85 午餐"), [8500, null, "午餐", "food", null]);
+  assert.deepEqual(add("花費 午餐 85"), [8500, null, "午餐", "food", null]);
+  assert.deepEqual(add("記帳 昨天 午餐 85"), [8500, null, "午餐", "food", "2026-12-06"]);
+  assert.deepEqual(add("昨天 記帳 午餐 85"), [8500, null, "午餐", "food", "2026-12-06"]);
+  assert.deepEqual(add("花費 12/5 加油 60"), [6000, null, "加油", "transport", "2026-12-05"]);
+  assert.deepEqual(add("花費 午餐 #小孩 85"), [8500, null, "午餐", "kids", null]);
+  assert.deepEqual(add("記帳 牛奶、吐司，奶油 共 120"), [12000, null, "牛奶、吐司、奶油", "food", null]);
+  assert.deepEqual(add("記帳 全形　午餐　85"), [8500, null, "全形 午餐", "food", null]);
+});
+
+test("expense: 金額寫法（前面、中間、後面；元、塊、台幣、NT$、A$、$、澳幣、AUD）", () => {
+  const amt = (t) => { const a = extractAmount(t); return [a.cents, a.currency]; };
+  assert.deepEqual(amt("539台幣 woolworths"), [53900, "TWD"]);
+  assert.deepEqual(amt("woolworths 539台幣 牛奶"), [53900, "TWD"]);
+  assert.deepEqual(amt("woolworths 牛奶 539元"), [53900, null]);
+  assert.deepEqual(amt("牛奶 539塊"), [53900, null]);
+  assert.deepEqual(amt("牛奶 NT$539"), [53900, "TWD"]);
+  assert.deepEqual(amt("牛奶 NT 539"), [53900, "TWD"]);
+  assert.deepEqual(amt("牛奶 A$12.5"), [1250, "AUD"]);
+  assert.deepEqual(amt("牛奶 $12.5"), [1250, null]);
+  assert.deepEqual(amt("牛奶 12.5澳幣"), [1250, "AUD"]);
+  assert.deepEqual(amt("牛奶 AUD 12.5"), [1250, "AUD"]);
+  assert.deepEqual(amt("牛奶 12.5 aud"), [1250, "AUD"]);
+  assert.deepEqual(amt("牛奶 US$3"), [300, "USD"]);
+  assert.deepEqual(amt("牛奶 1,200 新台幣"), [120000, "TWD"]);
+  assert.deepEqual(amt("牛奶 12 澳元"), [1200, "AUD"]);
+  assert.deepEqual(amt("牛奶 85"), [8500, null]);
+  assert.deepEqual(amt("85 牛奶"), [8500, null]);
+  assert.deepEqual(amt("85牛奶"), [8500, null]);
+  assert.deepEqual(amt("牛奶 85 吐司"), [8500, null]);
+  assert.equal(extractAmount("牛奶 吐司"), null);
+  assert.equal(extractAmount("牛奶 3 個"), null);
+  assert.equal(extractAmount("12:30 到"), null);
+  assert.equal(typeof extractAmount("牛奶 20元 吐司 30元"), "symbol");   // 兩個金額：分不出來
+  // 金額在 add 指令裡
+  assert.deepEqual(add("花費 牛奶 A$12.5"), [1250, "AUD", "牛奶", "food", null]);
+  assert.deepEqual(add("花費 12.5澳幣 牛奶"), [1250, "AUD", "牛奶", "food", null]);
+  assert.deepEqual(add("花費 NT$539 牛奶"), [53900, "TWD", "牛奶", "food", null]);
+  assert.deepEqual(add("記帳 牛奶 $12.5"), [1250, null, "牛奶", "food", null]);
+  assert.deepEqual(add("花 AUD 12.5 午餐"), [1250, "AUD", "午餐", "food", null]);
+  assert.deepEqual(add("午餐 539台幣"), [53900, "TWD", "午餐", "food", null]);   // 沒有動詞的也能帶幣別
+  assert.deepEqual(add("午餐 A$12.5"), [1250, "AUD", "午餐", "food", null]);
+});
+
+test("expense: 花費查詢照舊；看不懂的記帳句回格式提示，不沉默", () => {
+  assert.equal(cmd("花費").cmd, "expQuery");
+  assert.equal(cmd("花費 上個月").cmd, "expQuery");
+  assert.equal(cmd("花費 本週").cmd, "expQuery");
+  assert.equal(cmd("花費 餐飲").cmd, "expQuery");
+  assert.equal(cmd("花費 12/7").cmd, "expQuery");
+  assert.equal(cmd("花費 11月").cmd, "expQuery");
+  assert.equal(cmd("花費 說明").cmd, "expHelp");
+  assert.equal(cmd("記帳 說明").cmd, "expHelp");
+  for (const t of ["花費 牛奶 20元 吐司 30元", "記帳 牛奶 5 吐司 6 奶油", "花費 abc 12345678", "花了 牛奶 0"]) {
+    const c = cmd(t);
+    assert.equal(c?.cmd, "usage", t);
+    assert.match(c.reason, /記帳 woolworths/);
+  }
+  // 沒有金額（或是「3 個小時」這種）就不是記帳，也不吵人
+  for (const t of ["花費很高", "花了 3 個小時", "花了 3 天才好", "記帳本在哪", "花了很多錢", "付了房租", "花了多少錢 100?"]) assert.equal(cmd(t), null, t);
+  // 一定不送去 AI
+  for (const t of ["花費 牛奶 20元 吐司 30元", "記帳 牛奶 5 吐司 6 奶油", WOOL + " 539台幣", "記帳 woolworths 539", "剛剛花了 120 停車", "付了 50 咖啡"]) {
+    assert.equal(looksLikeNote(t), false, t);
+  }
+});
+
+test("expense: 其他指令（記事、提醒、診所、完成…）不被新的記帳寫法搶走", () => {
+  assert.equal(cmd("記 買 牛奶 539").cmd, "noteAdd");
+  assert.equal(cmd("記一下 買牛奶 100").cmd, "noteAdd");
+  assert.equal(cmd("買牛奶 100").cmd, "noteAdd");
+  assert.equal(cmd("提醒 明天 8點 繳費 500").cmd, "remind");
+  assert.equal(cmd("明天 8點 買牛奶").cmd, "noteAdd");
+  assert.equal(cmd("追蹤 25 王小明").cmd, "add");
+  assert.equal(cmd("燈號 王小明").cmd, "lookup");
+  assert.equal(cmd("列表").cmd, "list");
+  assert.deepEqual(cmd("完成 3 45"), { cmd: "noteDone", ids: [3, 45] });
+  assert.deepEqual(cmd("刪除 3"), { cmd: "delete", ids: [3] });
+  assert.equal(cmd("備註 3 帶健保卡").cmd, "label");
+  assert.equal(cmd("25").cmd, "number");
+  assert.equal(cmd("花生 50").cmd, "expAdd");        // 「花生」不是動詞「花」
+  assert.equal(cmd("花生醬 200")?.title, "花生醬");
+  assert.equal(cmd("付款提醒"), null);
+});
+
+test("expense: 改花費 — 金額、幣別、日期、分類、名稱，隨意搭配", () => {
+  const ed = (t) => { const c = cmd(t); return c?.cmd === "expEdit" ? [c.id, c.cents, c.currency, c.day, c.category, c.title] : c; };
+  assert.deepEqual(ed("改花費 12 90"), [12, 9000, undefined, null, null, null]);
+  assert.deepEqual(ed("改花費 12 午餐"), [12, null, undefined, null, "food", "午餐"]);
+  assert.deepEqual(ed("改花費 12 12/5"), [12, null, undefined, "2026-12-05", null, null]);
+  assert.deepEqual(ed("改花費 12 昨天"), [12, null, undefined, "2026-12-06", null, null]);
+  assert.deepEqual(ed("改花費 12 #小孩"), [12, null, undefined, null, "kids", null]);
+  assert.deepEqual(ed("改花費 12 539台幣"), [12, 53900, "TWD", null, null, null]);
+  assert.deepEqual(ed("改花費 12 A$12.5"), [12, 1250, "AUD", null, null, null]);
+  assert.deepEqual(ed("改花費 12 12.5澳幣"), [12, 1250, "AUD", null, null, null]);
+  assert.deepEqual(ed("改花費 12 昨天 #小孩 A$12.5"), [12, 1250, "AUD", "2026-12-06", "kids", null]);
+  assert.deepEqual(ed("改花費 12 加油 12/5 60"), [12, 6000, undefined, "2026-12-05", "transport", "加油"]);
+  assert.deepEqual(ed("改花費 12 午餐 #交通"), [12, null, undefined, null, "transport", "午餐"]);
+  assert.deepEqual(ed("修改花費 12 90"), [12, 9000, undefined, null, null, null]);
+  assert.deepEqual(ed("花費改 12 90"), [12, 9000, undefined, null, null, null]);
+  assert.deepEqual(ed("花費 修改 12 昨天"), [12, null, undefined, "2026-12-06", null, null]);
+  assert.deepEqual(ed("編輯花費 #12 牛奶"), [12, null, undefined, null, "food", "牛奶"]);
+  assert.equal(cmd("改花費 12").cmd, "usage");
+  assert.equal(cmd("改花費 12 牛奶 20元 吐司 30元").cmd, "usage");
+  assert.equal(cmd("改 3 牛奶").cmd, "noteEdit");
 });
 
 test("photo: 指令解析（照片 12/7 是看，存到別天用「存照片」）", () => {
@@ -194,7 +310,7 @@ test("ledger: 記帳、撤銷、改、刪、查詢（含付款人名稱與 📷�
   assert.deepEqual(rows(env, "SELECT cents, category, spent_on FROM expenses ORDER BY id").map((r) => [r.cents, r.category, r.spent_on]),
     [[8500, "food", "2026-12-07"], [6050, "transport", "2026-12-07"], [3250, "daily", "2026-12-06"], [30000, "kids", "2026-12-07"]]);
 
-  assert.match((await say(t, env, "改花費 1 90")).text, /午餐 \$85 → 午餐 \$90/);
+  assert.match((await say(t, env, "改花費 1 90")).text, /午餐 \$85（餐飲｜12\/7）\n→ 午餐 \$90（餐飲｜12\/7）/);
   const q = await say(t, env, "花費");
   assert.match(q.text, /花費 \$483（4 筆）/);
   assert.match(q.text, /🍼 小孩 \$300/);
@@ -219,6 +335,50 @@ test("ledger: 幣別", async (t) => {
   assert.match((await say(t, env, "花費")).text, /A\$85/);
   await say(t, env, "幣別 清除");
   assert.match((await say(t, env, "午餐 10")).text, /午餐 \$10（/);
+});
+
+test("ledger: 自由格式記帳＋別的幣別（逐筆標示，總額依幣別分開）", async (t) => {
+  const env = makeEnv();
+  await say(t, env, "幣別 AUD");
+  const a = await say(t, env, "花費 woolworths 牛奶,吐司,奶油,百香果淋醬,藍莓 539台幣");
+  assert.match(a.text, /^💰 已記 #1 woolworths 牛奶、吐司、奶油、百香果淋醬、藍莓 NT\$539（餐飲｜Jack｜12\/7）/);
+  assert.match((await say(t, env, "午餐 85")).text, /午餐 A\$85（/);                 // 沒寫幣別＝聊天室的
+  assert.match((await say(t, env, "記帳 加油 A$60")).text, /加油 A\$60（/);           // 同聊天室幣別
+  assert.match((await say(t, env, "剛剛花了 120 停車")).text, /停車 A\$120（/);
+  assert.deepEqual(rows(env, "SELECT currency FROM expenses ORDER BY id").map((r) => r.currency), ["TWD", null, null, null]);
+
+  const q = (await say(t, env, "花費")).text;
+  assert.match(q, /花費 A\$265｜NT\$539（4 筆）/);                                    // 不相加、不換算
+  assert.match(q, /#1 12\/7 woolworths[^\n]* NT\$539｜/);
+  assert.match(q, /#2 12\/7 午餐 A\$85｜/);
+  assert.match((await say(t, env, "花費 餐飲")).text, /花費 A\$85｜NT\$539（2 筆）/);
+  assert.match((await say(t, env, "花費 12/7")).text, /花費 A\$265｜NT\$539（4 筆）/);
+  assert.match((await say(t, env, "照片 12/7")).text, /這天花費 A\$265｜NT\$539（4 筆）/);
+  assert.match((await say(t, env, "刪除花費 1")).text, /NT\$539/);
+  assert.match(JSON.stringify((await say(t, env, "選單")).msgs), /本月花費 A\$265\）/);
+
+  // 改：金額＋幣別、日期、分類
+  const e = (await say(t, env, "改花費 2 昨天 #小孩 12.5澳幣")).text;
+  assert.match(e, /午餐 A\$85（餐飲｜12\/7）\n→ 午餐 A\$12\.5（小孩｜12\/6）/);
+  const f = (await say(t, env, "改花費 2 539台幣")).text;
+  assert.match(f, /→ 午餐 NT\$539（小孩｜12\/6）/);
+  assert.deepEqual(rows(env, "SELECT cents, currency, category, spent_on FROM expenses WHERE id = 2").map((r) => [r.cents, r.currency, r.category, r.spent_on]),
+    [[53900, "TWD", "kids", "2026-12-06"]]);
+  const g = (await say(t, env, "改花費 2 A$20")).text;                                    // 回到聊天室的幣別
+  assert.match(g, /NT\$539（小孩｜12\/6）\n→ 午餐 A\$20（/);
+  assert.equal(rows(env, "SELECT currency FROM expenses WHERE id = 2")[0].currency, null);
+  assert.match((await say(t, env, "花費 修改 2 12/1")).text, /→ 午餐 A\$20（小孩｜12\/1）/);
+});
+
+test("ledger: 聊天室沒設幣別、訊息寫了幣別 → 照訊息記；看不懂的記帳句回提示、不進 AI", async (t) => {
+  const env = makeEnv();
+  assert.match((await say(t, env, "記帳 牛奶 A$12.5")).text, /牛奶 A\$12\.5（/);
+  assert.match((await say(t, env, "記帳 麵包 $4")).text, /麵包 \$4（/);
+  assert.match((await say(t, env, "花費")).text, /花費 \$4｜A\$12\.5（2 筆）/);
+  const hint = (await say(t, env, "花費 牛奶 20元 吐司 30元")).text;
+  assert.match(hint, /看不懂這筆花費[\s\S]*記帳 woolworths/);
+  assert.equal(rows(env, "SELECT * FROM expenses").length, 2);
+  assert.equal(env.calls?.length ?? 0, 0);
 });
 
 test("ledger: 完成 N M 完成兩筆記事，不會記帳", async (t) => {

@@ -19,7 +19,6 @@ import {
   expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
   dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos,
 } from "./ledger.js";
-import { fmtMoney } from "./expenses.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
@@ -540,6 +539,7 @@ const HINTS = {
     "💰 直接打字就能記帳：",
     "　花 85 午餐　/　午餐 85　/　warehouse 32.5",
     "　昨天 午餐 85　/　12/5 加油 60",
+    "　記帳 woolworths 牛奶、吐司 539台幣　（金額在哪都行，可帶幣別）",
     "　花 85 午餐 #小孩　（指定分類）",
     "",
     "查：花費　/　花費 上個月　/　花費 12/7",
@@ -637,7 +637,7 @@ async function menuCard(ctx) {
         row(msg("⏰ 提醒列表", "提醒列表"), msg("記事說明", "記事 說明")),
         row(msg("📜 歷史紀錄", "歷史")),
         { type: "separator", margin: "lg", color: THEME.blueSoft },
-        section("💰 花費", spent?.n ? `本月 ${fmtMoney(spent.total, spent.currency)}` : "本月沒有"),
+        section("💰 花費", spent?.n ? `本月 ${spent.text}` : "本月沒有"),
         row(msg("花費", "花費", true), msg("📷 單據", "照片")),
         row(hint("記一筆", "expense"), msg("花費說明", "花費 說明")),
         ...(aiProvider(ctx.env) ? [row(hint("🤖 叫辦事小弟", "ai"))] : []),
@@ -645,7 +645,7 @@ async function menuCard(ctx) {
     },
     styles: { header: { separator: false } },
   };
-  return { type: "flex", altText: `☰ 選單（追蹤中 ${t.c} 筆、記事 ${n.c} 筆${spent?.n ? `、本月花費 ${fmtMoney(spent.total, spent.currency)}` : ""}）`, contents: bubble };
+  return { type: "flex", altText: `☰ 選單（追蹤中 ${t.c} 筆、記事 ${n.c} 筆${spent?.n ? `、本月花費 ${spent.text}` : ""}）`, contents: bubble };
 }
 
 // ───────────────────────── 記事本 / 備註 ─────────────────────────

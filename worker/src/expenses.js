@@ -136,7 +136,7 @@ const COMMAND_HEADS = new Set(["追蹤", "追踪", "track", "新增", "燈號", 
   "加入", "邀請碼", "小弟", "辦事小弟", "小幫手", "ai", "買", "帶", "做", "出國", "其他"]);
 const NOTE_TONE = /^(?:買|帶|記得|別忘|不要忘|要記得|幫|順便|第|#)/;
 
-const cleanTitle = (s) => s.replace(/\s+/g, " ").trim().slice(0, 30);
+const cleanTitle = (s) => s.replace(/\s+/g, " ").trim().slice(0, 40);
 
 /** 拿掉 #分類，回傳 { title, category }（沒指定時依關鍵字猜） */
 function titleAndCategory(raw) {
@@ -147,45 +147,96 @@ function titleAndCategory(raw) {
     forced = k;
     return " ";
   }));
-  return { title, category: forced ?? categorize(title) };
+  return { title, category: forced ?? categorize(title), forced };
 }
 
 function titleOk(title) {
   return title.length >= 1 && !Q.test(title) && !TITLE_BAD.test(title) && !UNIT_START.test(title) && !FUTURE.test(title);
 }
 
-const MONEY_TAIL = "(?:元|塊錢|塊|圓)?";
+const Q_MARK = /[?？]|嗎/;
 
-/** 「85 午餐」「85午餐」→ { cents, title }；「午餐 85」「午餐85」→ 同上；都不是回傳 null */
-function amountAndTitle(rest) {
-  let m = rest.match(new RegExp(`^\\$?\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*${MONEY_TAIL}\\s*(.*)$`));
-  if (m) {
-    const cents = parseAmount(m[1]);
-    return cents ? { cents, title: m[2] } : null;
-  }
-  m = rest.match(new RegExp(`^(.*?[^\\d\\s$,.])\\s*\\$?\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*${MONEY_TAIL}$`));
-  if (m) {
+// ── 金額（可以在句子的開頭、中間、結尾；可以帶幣別）──
+//   539台幣　539元　539塊　NT$539　A$12.5　$12.5　12.5澳幣　AUD 12.5　1,200
+
+const CODE_ALT = "AUD|TWD|NTD|USD|NZD|HKD|SGD|JPY|CNY|EUR|GBP|KRW";
+const SYMBOL_CODE = { "NT$": "TWD", NT: "TWD", NTD: "TWD", "A$": "AUD", "AU$": "AUD", "US$": "USD", "NZ$": "NZD", "HK$": "HKD", "S$": "SGD" };
+const NAME_ALT = Object.keys(CURRENCY_NAMES).sort((a, b) => b.length - a.length).join("|");
+const AMOUNT_RE = new RegExp(
+  `(?<![\\d./:：-]|\\d,)(?:(NT\\$|NTD|NT|A\\$|AU\\$|US\\$|NZ\\$|HK\\$|S\\$|\\$|${CODE_ALT})\\s*)?` +
+  `(\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)` +
+  `(?:\\s*(${NAME_ALT}|${CODE_ALT}|元|塊錢|塊|圓|dollars?|bucks))?(?!\\d|[.,/:：-]\\d)`, "gi");
+const TOTAL_WORD = /(?:一共|總共|共計|合計|總計|共|total)\s*$/i;
+
+const codeOf = (s) => {
+  if (!s) return null;
+  const u = s.toUpperCase();
+  return SYMBOL_CODE[u] ?? CURRENCY_NAMES[s] ?? (new RegExp(`^(?:${CODE_ALT})$`).test(u) ? u : null);
+};
+const AMBIGUOUS = Symbol("ambiguous");
+
+/**
+ * 從一句話裡找出金額：回傳 { cents, currency, rest（拿掉金額後的字） }；
+ * 沒有金額回傳 null；有好幾個不同金額、分不出來回傳 AMBIGUOUS。
+ * 有 $ / 幣別 / 元 / 塊 的金額優先；純數字只認句首、句尾，或前後都有空格的。
+ */
+export function extractAmount(text) {
+  const marked = [], bare = [];
+  for (const m of text.matchAll(AMOUNT_RE)) {
     const cents = parseAmount(m[2]);
-    return cents ? { cents, title: m[1] } : null;
+    if (!cents) continue;
+    const before = text.slice(0, m.index), after = text.slice(m.index + m[0].length);
+    const c = { cents, currency: codeOf(m[1]) ?? codeOf(m[3]), start: m.index, end: m.index + m[0].length };
+    if (m[1] || m[3]) { marked.push(c); continue; }
+    if (UNIT_START.test(after.trimStart())) continue;
+    const atStart = !before.trim(), atEnd = !after.trim();
+    if (atStart || atEnd || (/\s$/.test(before) && /^\s/.test(after))) bare.push({ ...c, atStart, atEnd });
   }
-  return null;
+  let pick = null;
+  if (marked.length) {
+    if (new Set(marked.map((c) => `${c.cents}|${c.currency}`)).size > 1) return AMBIGUOUS;
+    pick = marked[0];
+  } else if (bare.length) {
+    pick = bare.find((c) => c.atStart) ?? bare.find((c) => c.atEnd) ?? (bare.length === 1 ? bare[0] : null);
+    if (!pick) return AMBIGUOUS;
+  }
+  if (!pick) return null;
+  const head = text.slice(0, pick.start).replace(TOTAL_WORD, "");
+  return { cents: pick.cents, currency: pick.currency, rest: `${head} ${text.slice(pick.end)}` };
 }
 
-/** 「花 85 午餐」「花85午餐」「花 午餐 85」（日期已經拿掉） */
-function parseSpend(rest) {
-  const m = rest.match(/^花(?:了|費|用)?(?=[\s$\d])\s*(.*)$/);
-  if (!m) return null;
-  const at = amountAndTitle(m[1]);
-  if (!at) return null;
-  const { title, category } = titleAndCategory(at.title);
-  if (title && !titleOk(title)) return null;
-  return { cents: at.cents, title: title || "支出", category: title ? category : "other" };
+/** 清名稱：中文／全形逗號統一成「、」，頭尾的標點拿掉 */
+const tidy = (s) => s.replace(/\s*[,，、;；]\s*/g, "、").replace(/\s+/g, " ").replace(/^[\s、:：-]+|[\s、:：-]+$/g, "");
+
+const SPEND_VERB = /^(?:剛剛|剛才|剛)?\s*(?:記帳|花費|花用|花了|付了|花(?=[\s$\dA-Za-z]))/;
+export const EXPENSE_FORMAT_HINT = [
+  "看不懂這筆花費的金額，試試這樣寫：",
+  "　花 85 午餐",
+  "　記帳 woolworths 牛奶、吐司 539台幣",
+  "　剛剛花了 120 停車",
+  "金額寫成數字（85、32.5、$85、539元、A$12.5），一句話只寫一個金額。",
+  "完整用法：花費 說明",
+].join("\n");
+
+/** 有 $ 以外的數字（不是時間、日期、「3 個」「3 天」這種）：看起來是想記金額 */
+function hasMoneyNumber(body) {
+  return [...body.matchAll(/(?<![\d./:：-])\d+(?:[.,]\d+)*(?![./:：]\d)/g)].some((m) => !UNIT_START.test(body.slice(m.index + m[0].length).trimStart()));
+}
+
+/** 動詞後面的整段（日期已拿掉）：「woolworths 牛奶,吐司 539台幣」「120 停車」 */
+function parseSpendBody(body) {
+  const a = extractAmount(body);
+  if (!a || a === AMBIGUOUS) return hasMoneyNumber(body) && !Q_MARK.test(body) ? { hint: true } : null;
+  const { title, category, forced } = titleAndCategory(tidy(a.rest));
+  if (title && (Q_MARK.test(title) || /https?:\/\//.test(title))) return null;
+  return { cents: a.cents, currency: a.currency, title: title || "支出", category: forced ?? (title ? category : "other") };
 }
 
 /** 句子看起來像在記花費（不管有沒有解析成功）：用來擋掉 AI 判斷，不要把金額送出去 */
 export function looksLikeExpense(raw) {
   const text = String(raw ?? "").replace(/　/g, " ").trim();
   if (/^(?:(?:今天|昨天|前天|\d{1,2}\/\d{1,2})\s*)?花(?:了|費|用)?\s*\$?\d/.test(text)) return true;
+  if (/^(?:剛剛|剛才|剛)?\s*(?:記帳|花費|花了|付了)/.test(text) && /\d/.test(text)) return true;
   return parseExpense(text, Date.now()) !== null;
 }
 
@@ -194,8 +245,9 @@ function parseBare(text, now) {
   const { day, rest } = takeDay(text, now);
   const tokens = rest.split(/\s+/);
   if (tokens.length < 2 || tokens.length > 3 || rest.length > 30) return null;
-  const cents = parseAmount(tokens.at(-1));
-  if (!cents) return null;
+  const amt = extractAmount(tokens.at(-1));
+  if (!amt || amt === AMBIGUOUS || amt.rest.trim()) return null;
+  const cents = amt.cents;
   // 沒有 $ 或「元」的純數字也要像金額：不接受 0 開頭
   const titleTokens = tokens.slice(0, -1);
   const title = titleTokens.join(" ");
@@ -204,17 +256,27 @@ function parseBare(text, now) {
   if (/\d/.test(title.replace(/#\S+/g, "")) || /[,，、；;。！!]/.test(title)) return null;
   if (!titleOk(title) || (parseWhen(title, now) && !day)) return null;
   const t = titleAndCategory(title);
-  return t.title ? { cmd: "expAdd", cents, title: t.title, category: t.category, day } : null;
+  return t.title ? { cmd: "expAdd", cents, currency: amt.currency, title: t.title, category: t.category, day } : null;
 }
 
-/** 新增一筆花費（花 85 午餐 / 午餐 85）；不是回傳 null */
+/**
+ * 新增一筆花費（花 85 午餐 / 記帳 woolworths 牛奶,吐司 539台幣 / 午餐 85）。
+ * 有記帳動詞（花、花費、記帳、花了、付了）但看不懂金額時回傳 usage（格式提示），不要沉默。
+ * 不是花費回傳 null。
+ */
 export function parseExpense(raw, now = Date.now(), bare = true) {
   const text = String(raw ?? "").replace(/　/g, " ").trim();
-  if (!text || text.length > 60) return null;
+  if (!text || text.length > 80) return null;
   const { day, rest } = takeDay(text, now);
-  const spend = rest.startsWith("花") ? parseSpend(rest) : null;
-  if (spend) return { cmd: "expAdd", ...spend, day };
-  return bare ? parseBare(text, now) : null;
+  const verb = rest.match(SPEND_VERB);
+  if (verb) {
+    const after = takeDay(rest.slice(verb[0].length).trim(), now);
+    const spend = parseSpendBody(after.rest);
+    if (spend?.hint) return { cmd: "usage", reason: EXPENSE_FORMAT_HINT };
+    if (spend) return { cmd: "expAdd", ...spend, day: after.day ?? day };
+    return null;
+  }
+  return bare && text.length <= 60 ? parseBare(text, now) : null;
 }
 
 // 查詢用的期間說法
@@ -320,18 +382,22 @@ export function parseLedger(raw, now = Date.now()) {
   // 刪除 / 修改 花費
   m = text.match(/^(?:刪除|刪掉|刪|移除)\s*花費\s*#?(\d+)$/);
   if (m) return { cmd: "expDelete", id: parseInt(m[1], 10) };
-  m = text.match(/^(?:改|修改|更改|編輯)\s*花費\s*#?(\d+)\s*(.*)$/);
+  m = text.match(/^(?:(?:改|修改|更改|編輯)\s*花費|花費\s*(?:改|修改|更改|編輯))\s*#?(\d+)(?!\d)\s*(.*)$/);
   if (m) {
-    const parts = m[2].trim().split(/\s+/).filter(Boolean);
-    let cents = null, title = null;
-    for (const p of parts) {
-      const c = parseAmount(p);
-      if (c && cents === null) cents = c;
-      else title = title ? `${title} ${p}` : p;
-    }
-    if (cents === null && !title) return { cmd: "usage", reason: `格式：改花費 ${m[1]} 90（改金額）　/　改花費 ${m[1]} 午餐（改名稱）` };
-    const t = title ? titleAndCategory(title) : null;
-    return { cmd: "expEdit", id: parseInt(m[1], 10), cents, title: t?.title ?? null, category: t ? t.category : null };
+    const id = parseInt(m[1], 10);
+    const usage = { cmd: "usage", reason: `格式：改花費 ${id} 90（金額）／ 改花費 ${id} 539台幣（金額＋幣別）／ 改花費 ${id} 午餐（名稱）／ 改花費 ${id} 12/5（日期）／ 改花費 ${id} #小孩（分類），可以一起寫` };
+    let day = null;
+    const body = m[2].split(/\s+/).filter((tok) => {
+      const d = !day && tok ? parseDay(tok, now) : null;
+      if (d) day = d;
+      return !d;
+    }).join(" ");
+    const a = body ? extractAmount(body) : null;
+    if (a === AMBIGUOUS) return usage;
+    const t = titleAndCategory(tidy(a ? a.rest : body));
+    if (!a && !t.title && !t.forced && !day) return usage;
+    return { cmd: "expEdit", id, cents: a?.cents ?? null, currency: a?.currency ?? undefined, day,
+      title: t.title || null, category: t.forced ?? (t.title ? t.category : null) };
   }
 
   // 照片：刪除 / 備註 / 存 / 看
@@ -379,7 +445,7 @@ export function parseLedger(raw, now = Date.now()) {
   if (m) {
     const q = parseQuery(m[1], now);
     if (q) return q;
-    return parseExpense(`花 ${m[1]}`, now, false);
+    return parseExpense(text, now, false);
   }
   return null;
 }
@@ -393,8 +459,13 @@ export const EXPENSE_HELP = [
   "▶ 花 80 尿布 牛奶　（名稱可以有空格）",
   "▶ 昨天 午餐 85　/　12/5 加油 60　（補記日期）",
   "▶ 花 85 午餐 #小孩　（指定分類）",
+  "▶ 記帳 woolworths 牛奶、吐司、藍莓 539台幣　（金額可以在前面、中間、後面）",
+  "▶ 剛剛花了 120 停車　/　付了 50 咖啡",
+  "金額可以寫：85　$85　539元　539塊　NT$539　A$12.5　12.5澳幣　AUD 12.5",
   "分類自動猜：🍽 餐飲｜🚗 交通｜🧴 日用｜💊 醫療｜🍼 小孩｜📦 其他",
-  "記錯按「撤銷」，或：刪除花費 12　/　改花費 12 90",
+  "記錯按「撤銷」，或：刪除花費 12",
+  "改：改花費 12 90　/　改花費 12 12/5（日期）　/　改花費 12 昨天　/　改花費 12 #小孩（分類）",
+  "　　改花費 12 539台幣　/　改花費 12 午餐 A$12.5　（金額、日期、分類、名稱可以一起改）",
   "",
   "【查詢】",
   "▶ 花費　（這個月：總額、分類、每個人、最近幾筆）",
@@ -403,7 +474,9 @@ export const EXPENSE_HELP = [
   "▶ 花費 12/7　（那天的花費＋照片張數）",
   "",
   "【幣別】",
-  "▶ 幣別 AUD　/　幣別 TWD　（預設只顯示 $，不換算）",
+  "▶ 幣別 AUD　/　幣別 TWD　（聊天室的幣別；預設只顯示 $，不換算）",
+  "▶ 這筆花費寫了別的幣別（例如澳洲聊天室記 539台幣），就會記下那個幣別，明細會標出來；",
+  "　 花費總額會依幣別分開算，不會把不同幣別加在一起，也不換算。",
   "",
   "【每天的照片／單據】（不是只有收據：價目牌、帳單、截圖都可以）",
   "▶ 照片（或 收據）　→ 5 分鐘內你傳的照片都存到「今天」",
