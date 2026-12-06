@@ -29,19 +29,31 @@ async function currencyOf(ctx) {
   return ctx.currency;
 }
 
+/** 同一份帳可能有好幾種幣別：依幣別分開加總（不換算、不相加），聊天室的幣別排最前面 */
+function totalsText(rows, cur) {
+  const sums = new Map();
+  for (const r of rows) sums.set(r.currency || cur || "", (sums.get(r.currency || cur || "") ?? 0) + r.total);
+  const home = cur || "";
+  const keys = [...sums.keys()].sort((a, b) => (a === home ? -1 : b === home ? 1 : a < b ? -1 : 1));
+  return keys.map((k) => fmtMoney(sums.get(k), k || null)).join("｜");
+}
+const rowMoney = (r, cur) => fmtMoney(r.cents, r.currency || cur);
+
 const userName = (ctx, userId) => (userId ? memberName(ctx.env, ctx.chatId, userId) : "（某人）");
 
 // ───────────────────────── 花費 ─────────────────────────
 
 /** 記一筆花費，回傳 { id, line }（line 是「💰 已記 #12 …」） */
-export async function addExpense(ctx, { cents, title, category, day }) {
+export async function addExpense(ctx, { cents, title, category, day, currency }) {
   const spentOn = day ?? taipeiDay(ctx.now);
-  const r = await ctx.env.DB.prepare(
-    "INSERT INTO expenses (chat_id, user_id, cents, title, category, spent_on, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  ).bind(ctx.chatId, ctx.userId || null, cents, title, category, spentOn, ctx.now).run();
-  const id = r.meta.last_row_id;
   const [cur, name] = await Promise.all([currencyOf(ctx), userName(ctx, ctx.userId)]);
-  const money = fmtMoney(cents, cur);
+  // 跟聊天室幣別相同（或沒寫）就不用另外存
+  const own = currency && currency !== cur ? currency : null;
+  const r = await ctx.env.DB.prepare(
+    "INSERT INTO expenses (chat_id, user_id, cents, title, category, spent_on, created_at, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(ctx.chatId, ctx.userId || null, cents, title, category, spentOn, ctx.now, own).run();
+  const id = r.meta.last_row_id;
+  const money = fmtMoney(cents, own ?? cur);
   await logHistory(ctx, [{ kind: "expense", action: "add", ref_id: id, text: `${title} ${money}（${expCat(category).name}）` }]);
   return { id, line: `💰 已記 #${id} ${title} ${money}（${expCat(category).name}｜${name}｜${fmtDay(spentOn, ctx.now)}）` };
 }
@@ -63,7 +75,7 @@ export async function expDelete(id, ctx, undo = false) {
   const row = await findExpense(ctx, id);
   if (!row) return undo ? "已經刪除了" : `找不到花費 #${id}，輸入「花費」查看編號`;
   await ctx.env.DB.prepare("DELETE FROM expenses WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).run();
-  const money = fmtMoney(row.cents, await currencyOf(ctx));
+  const money = rowMoney(row, await currencyOf(ctx));
   await logHistory(ctx, [{ kind: "expense", action: undo ? "undo" : "delete", ref_id: id, text: `${row.title} ${money}` }]);
   return `${undo ? "↩️ 已撤銷" : "🗑 已刪除"}花費 #${id} ${row.title} ${money}`;
 }
@@ -71,15 +83,19 @@ export async function expDelete(id, ctx, undo = false) {
 export async function expEdit(cmd, ctx) {
   const row = await findExpense(ctx, cmd.id);
   if (!row) return `找不到花費 #${cmd.id}，輸入「花費」查看編號`;
+  const cur = await currencyOf(ctx);
   const cents = cmd.cents ?? row.cents;
   const title = cmd.title ?? row.title;
-  const category = cmd.title ? cmd.category : row.category;
-  await ctx.env.DB.prepare("UPDATE expenses SET cents = ?, title = ?, category = ? WHERE id = ? AND chat_id = ?")
-    .bind(cents, title, category, row.id, ctx.chatId).run();
-  const cur = await currencyOf(ctx);
-  const before = `${row.title} ${fmtMoney(row.cents, cur)}`, after = `${title} ${fmtMoney(cents, cur)}`;
+  const category = cmd.category ?? row.category;
+  const spentOn = cmd.day ?? row.spent_on;
+  const own = cmd.currency === undefined ? row.currency : cmd.currency && cmd.currency !== cur ? cmd.currency : null;
+  await ctx.env.DB.prepare("UPDATE expenses SET cents = ?, title = ?, category = ?, spent_on = ?, currency = ? WHERE id = ? AND chat_id = ?")
+    .bind(cents, title, category, spentOn, own, row.id, ctx.chatId).run();
+  const show = (t, c, k, d, o) => `${t} ${fmtMoney(c, o || cur)}（${expCat(k).name}｜${fmtDay(d, ctx.now)}）`;
+  const before = show(row.title, row.cents, row.category, row.spent_on, row.currency);
+  const after = show(title, cents, category, spentOn, own);
   await logHistory(ctx, [{ kind: "expense", action: "edit", ref_id: row.id, text: `${before} → ${after}` }]);
-  return textMsg(`✏️ 已修改 #${row.id}：${before} → ${after}（${expCat(category).name}）`, [quickText("💰 本月花費", "花費")]);
+  return textMsg(`✏️ 已修改 #${row.id}\n${before}\n→ ${after}`, [quickText("💰 本月花費", "花費")]);
 }
 
 export async function currencyCmd(cmd, ctx) {
@@ -102,9 +118,9 @@ export const expHelp = () => textMsg(EXPENSE_HELP, [quickText("💰 本月花費
 export async function monthTotal(ctx) {
   const today = taipeiDay(ctx.now);
   try {
-    const row = await ctx.env.DB.prepare("SELECT COALESCE(SUM(cents), 0) AS total, COUNT(*) AS n FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ?")
-      .bind(ctx.chatId, `${today.slice(0, 7)}-01`, `${today.slice(0, 7)}-31`).first();
-    return { total: row.total, n: row.n, currency: await currencyOf(ctx) };
+    const { results } = await ctx.env.DB.prepare("SELECT currency, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ? GROUP BY currency")
+      .bind(ctx.chatId, `${today.slice(0, 7)}-01`, `${today.slice(0, 7)}-31`).all();
+    return { text: totalsText(results, await currencyOf(ctx)), n: results.reduce((a, r) => a + r.n, 0) };
   } catch {
     return null;
   }
@@ -115,7 +131,6 @@ const MAX_LINES = 8;
 export async function expQuery(cmd, ctx) {
   const db = ctx.env.DB;
   const cur = await currencyOf(ctx);
-  const money = (c) => fmtMoney(c, cur);
   const where = ["chat_id = ?", "spent_on BETWEEN ? AND ?"];
   const args = [ctx.chatId, cmd.from, cmd.to];
   if (cmd.category) { where.push("category = ?"); args.push(cmd.category); }
@@ -123,13 +138,26 @@ export async function expQuery(cmd, ctx) {
   const catName = cmd.category ? expCat(cmd.category) : null;
   const head = `${catName ? `${catName.icon} ${catName.name} ` : ""}${cmd.label}`;
 
-  const [sum, byCat, byUser, recent, photos] = await Promise.all([
-    db.prepare(`SELECT COALESCE(SUM(cents), 0) AS total, COUNT(*) AS n FROM expenses WHERE ${W}`).bind(...args).first(),
-    db.prepare(`SELECT category, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY category ORDER BY total DESC`).bind(...args).all(),
-    db.prepare(`SELECT user_id, SUM(cents) AS total FROM expenses WHERE ${W} GROUP BY user_id ORDER BY total DESC`).bind(...args).all(),
+  const [sumRows, byCatRows, byUserRows, recent, photos] = await Promise.all([
+    db.prepare(`SELECT currency, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency`).bind(...args).all(),
+    db.prepare(`SELECT category, currency, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY category, currency`).bind(...args).all(),
+    db.prepare(`SELECT user_id, currency, SUM(cents) AS total FROM expenses WHERE ${W} GROUP BY user_id, currency`).bind(...args).all(),
     db.prepare(`SELECT * FROM expenses WHERE ${W} ORDER BY spent_on DESC, id DESC LIMIT ?`).bind(...args, cmd.day ? 30 : MAX_LINES).all(),
     db.prepare("SELECT day, COUNT(*) AS n FROM day_photos WHERE chat_id = ? AND day BETWEEN ? AND ? GROUP BY day").bind(ctx.chatId, cmd.from, cmd.to).all(),
   ]);
+  // 依幣別分開加總（不換算、不相加）；分類、人的順序用原始數字大小排（只是排序）
+  const sum = { n: sumRows.results.reduce((a, r) => a + r.n, 0) };
+  const group = (rows, key) => {
+    const g = new Map();
+    for (const r of rows) {
+      const e = g.get(r[key]) ?? { [key]: r[key], rows: [], n: 0, raw: 0 };
+      e.rows.push(r); e.n += r.n ?? 0; e.raw += r.total;
+      g.set(r[key], e);
+    }
+    return [...g.values()].sort((a, b) => b.raw - a.raw);
+  };
+  const byCat = { results: group(byCatRows.results, "category") };
+  const byUser = { results: group(byUserRows.results, "user_id") };
   const photoByDay = new Map(photos.results.map((p) => [p.day, p.n]));
   const photoTotal = [...photoByDay.values()].reduce((a, b) => a + b, 0);
 
@@ -148,17 +176,17 @@ export async function expQuery(cmd, ctx) {
   const users = new Set([...byUser.results.map((u) => u.user_id), ...recent.results.map((r) => r.user_id)]);
   await Promise.all([...users].map(async (u) => names.set(u, await userName(ctx, u))));
 
-  const lines = [`💰 ${head}花費 ${money(sum.total)}（${sum.n} 筆）`];
+  const lines = [`💰 ${head}花費 ${totalsText(sumRows.results, cur)}（${sum.n} 筆）`];
   if (!cmd.category && byCat.results.length > 1) {
-    lines.push("", ...byCat.results.map((c) => `${expCat(c.category).icon} ${expCat(c.category).name} ${money(c.total)}（${c.n}）`));
+    lines.push("", ...byCat.results.map((c) => `${expCat(c.category).icon} ${expCat(c.category).name} ${totalsText(c.rows, cur)}（${c.n}）`));
   }
   if (byUser.results.length > 1 || (byUser.results.length === 1 && !cmd.day)) {
-    lines.push("", `👤 ${byUser.results.map((u) => `${names.get(u.user_id)} ${money(u.total)}`).join("｜")}`);
+    lines.push("", `👤 ${byUser.results.map((u) => `${names.get(u.user_id)} ${totalsText(u.rows, cur)}`).join("｜")}`);
   }
   lines.push("", cmd.day ? "📋 當天明細" : `🕘 最近 ${recent.results.length} 筆`);
   for (const r of recent.results) {
     const photo = photoByDay.get(r.spent_on) ? `📷${photoByDay.get(r.spent_on)}` : "";
-    lines.push(`#${r.id} ${cmd.day ? "" : `${fmtDay(r.spent_on, ctx.now)}${photo} `}${r.title} ${money(r.cents)}｜${names.get(r.user_id)}`);
+    lines.push(`#${r.id} ${cmd.day ? "" : `${fmtDay(r.spent_on, ctx.now)}${photo} `}${r.title} ${rowMoney(r, cur)}｜${names.get(r.user_id)}`);
   }
   if (!cmd.day && sum.n > recent.results.length) lines.push(`…還有 ${sum.n - recent.results.length} 筆`);
   if (cmd.day) {
@@ -349,14 +377,14 @@ export async function dayPhotoList(cmd, ctx) {
     return textMsg(`📷 ${label} 沒有照片，也沒有花費紀錄。`, [add]);
   }
 
-  const total = spent.results.reduce((s, r) => s + r.cents, 0);
+  const total = totalsText(spent.results.map((r) => ({ currency: r.currency, total: r.cents })), cur);
   const lines = [`📷 ${label}`, rows.length ? `照片／單據 ${rows.length} 張` : "這天沒有照片"];
   for (const r of rows) lines.push(`  #${r.seq}${r.caption ? ` ${r.caption}` : ""}`);
   if (spent.results.length) {
     const names = new Map();
     await Promise.all([...new Set(spent.results.map((r) => r.user_id))].map(async (u) => names.set(u, await userName(ctx, u))));
-    lines.push("", `💰 這天花費 ${fmtMoney(total, cur)}（${spent.results.length} 筆）`);
-    for (const r of spent.results.slice(0, 15)) lines.push(`  #${r.id} ${r.title} ${fmtMoney(r.cents, cur)}｜${names.get(r.user_id)}`);
+    lines.push("", `💰 這天花費 ${total}（${spent.results.length} 筆）`);
+    for (const r of spent.results.slice(0, 15)) lines.push(`  #${r.id} ${r.title} ${rowMoney(r, cur)}｜${names.get(r.user_id)}`);
     if (spent.results.length > 15) lines.push(`  …還有 ${spent.results.length - 15} 筆`);
   } else {
     lines.push("", "💰 這天沒有花費紀錄");
