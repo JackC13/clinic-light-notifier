@@ -6,6 +6,7 @@
 
 import { textMsg, quickPostback, quickText, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
 import { memberName, logHistory } from "./history.js";
+import { insertNumbered, refWhere } from "./seq.js";
 import { EXPENSE_HELP, MAX_PHOTOS_PER_DAY, expCat, fmtMoney, fmtDay, taipeiDay, addDays } from "./expenses.js";
 
 const PHOTO_TTL = 5 * 60_000;
@@ -43,19 +44,18 @@ const userName = (ctx, userId) => (userId ? memberName(ctx.env, ctx.chatId, user
 
 // ───────────────────────── 花費 ─────────────────────────
 
-/** 記一筆花費，回傳 { id, line }（line 是「💰 已記 #12 …」） */
+/** 記一筆花費，回傳 { id（內部）, num（這個聊天室的編號）, line }（line 是「💰 已記 #12 …」） */
 export async function addExpense(ctx, { cents, title, category, day, currency }) {
   const spentOn = day ?? taipeiDay(ctx.now);
   const [cur, name] = await Promise.all([currencyOf(ctx), userName(ctx, ctx.userId)]);
   // 跟聊天室幣別相同（或沒寫）就不用另外存
   const own = currency && currency !== cur ? currency : null;
-  const r = await ctx.env.DB.prepare(
-    "INSERT INTO expenses (chat_id, user_id, cents, title, category, spent_on, created_at, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  ).bind(ctx.chatId, ctx.userId || null, cents, title, category, spentOn, ctx.now, own).run();
-  const id = r.meta.last_row_id;
+  const { id, num } = await insertNumbered(ctx.env.DB, "expenses", ctx.chatId, {
+    user_id: ctx.userId || null, cents, title, category, spent_on: spentOn, created_at: ctx.now, currency: own,
+  });
   const money = fmtMoney(cents, own ?? cur);
   await logHistory(ctx, [{ kind: "expense", action: "add", ref_id: id, text: `${title} ${money}（${expCat(category).name}）` }]);
-  return { id, line: `💰 已記 #${id} ${title} ${money}（${expCat(category).name}｜${name}｜${fmtDay(spentOn, ctx.now)}）` };
+  return { id, num, line: `💰 已記 #${num} ${title} ${money}（${expCat(category).name}｜${name}｜${fmtDay(spentOn, ctx.now)}）` };
 }
 
 export async function expAdd(cmd, ctx) {
@@ -67,21 +67,23 @@ export async function expAdd(cmd, ctx) {
   ]);
 }
 
-async function findExpense(ctx, id) {
-  return ctx.env.DB.prepare("SELECT * FROM expenses WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
+/** ref：{ num }＝使用者打的編號；{ id }＝按鈕帶的內部 id */
+async function findExpense(ctx, ref) {
+  const [w, v] = refWhere(ref);
+  return ctx.env.DB.prepare(`SELECT * FROM expenses WHERE ${w} AND chat_id = ?`).bind(v, ctx.chatId).first();
 }
 
-export async function expDelete(id, ctx, undo = false) {
-  const row = await findExpense(ctx, id);
-  if (!row) return undo ? "已經刪除了" : `找不到花費 #${id}，輸入「花費」查看編號`;
-  await ctx.env.DB.prepare("DELETE FROM expenses WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).run();
+export async function expDelete(ref, ctx, undo = false) {
+  const row = await findExpense(ctx, ref);
+  if (!row) return undo ? "已經刪除了" : `找不到花費 #${ref.num}，輸入「花費」查看編號`;
+  await ctx.env.DB.prepare("DELETE FROM expenses WHERE id = ? AND chat_id = ?").bind(row.id, ctx.chatId).run();
   const money = rowMoney(row, await currencyOf(ctx));
-  await logHistory(ctx, [{ kind: "expense", action: undo ? "undo" : "delete", ref_id: id, text: `${row.title} ${money}` }]);
-  return `${undo ? "↩️ 已撤銷" : "🗑 已刪除"}花費 #${id} ${row.title} ${money}`;
+  await logHistory(ctx, [{ kind: "expense", action: undo ? "undo" : "delete", ref_id: row.id, text: `${row.title} ${money}` }]);
+  return `${undo ? "↩️ 已撤銷" : "🗑 已刪除"}花費 #${row.num} ${row.title} ${money}`;
 }
 
 export async function expEdit(cmd, ctx) {
-  const row = await findExpense(ctx, cmd.id);
+  const row = await findExpense(ctx, { num: cmd.id });
   if (!row) return `找不到花費 #${cmd.id}，輸入「花費」查看編號`;
   const cur = await currencyOf(ctx);
   const cents = cmd.cents ?? row.cents;
@@ -95,7 +97,7 @@ export async function expEdit(cmd, ctx) {
   const before = show(row.title, row.cents, row.category, row.spent_on, row.currency);
   const after = show(title, cents, category, spentOn, own);
   await logHistory(ctx, [{ kind: "expense", action: "edit", ref_id: row.id, text: `${before} → ${after}` }]);
-  return textMsg(`✏️ 已修改 #${row.id}\n${before}\n→ ${after}`, [quickText("💰 本月花費", "花費")]);
+  return textMsg(`✏️ 已修改 #${row.num}\n${before}\n→ ${after}`, [quickText("💰 本月花費", "花費")]);
 }
 
 export async function currencyCmd(cmd, ctx) {
@@ -186,7 +188,7 @@ export async function expQuery(cmd, ctx) {
   lines.push("", cmd.day ? "📋 當天明細" : `🕘 最近 ${recent.results.length} 筆`);
   for (const r of recent.results) {
     const photo = photoByDay.get(r.spent_on) ? `📷${photoByDay.get(r.spent_on)}` : "";
-    lines.push(`#${r.id} ${cmd.day ? "" : `${fmtDay(r.spent_on, ctx.now)}${photo} `}${r.title} ${rowMoney(r, cur)}｜${names.get(r.user_id)}`);
+    lines.push(`#${r.num} ${cmd.day ? "" : `${fmtDay(r.spent_on, ctx.now)}${photo} `}${r.title} ${rowMoney(r, cur)}｜${names.get(r.user_id)}`);
   }
   if (!cmd.day && sum.n > recent.results.length) lines.push(`…還有 ${sum.n - recent.results.length} 筆`);
   if (cmd.day) {
@@ -384,7 +386,7 @@ export async function dayPhotoList(cmd, ctx) {
     const names = new Map();
     await Promise.all([...new Set(spent.results.map((r) => r.user_id))].map(async (u) => names.set(u, await userName(ctx, u))));
     lines.push("", `💰 這天花費 ${total}（${spent.results.length} 筆）`);
-    for (const r of spent.results.slice(0, 15)) lines.push(`  #${r.id} ${r.title} ${rowMoney(r, cur)}｜${names.get(r.user_id)}`);
+    for (const r of spent.results.slice(0, 15)) lines.push(`  #${r.num} ${r.title} ${rowMoney(r, cur)}｜${names.get(r.user_id)}`);
     if (spent.results.length > 15) lines.push(`  …還有 ${spent.results.length - 15} 筆`);
   } else {
     lines.push("", "💰 這天沒有花費紀錄");

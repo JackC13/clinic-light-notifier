@@ -211,7 +211,7 @@ test("bulk: 講做完沒的句子不會交給 AI 記成記事", () => {
 });
 
 const seed = (env, list) => list.forEach(([category, text], i) =>
-  env.DB.raw.prepare("INSERT INTO notes (chat_id, category, text, created_at) VALUES ('C1', ?, ?, ?)").run(category, text, i));
+  env.DB.raw.prepare("INSERT INTO notes (chat_id, num, category, text, created_at) VALUES ('C1', (SELECT COALESCE(MAX(num), 0) + 1 FROM notes WHERE chat_id = 'C1'), ?, ?, ?)").run(category, text, i));
 const buttons = (msg) => Object.fromEntries(msg.contents.footer.contents.map((b) => [b.action.label, b.action.data]));
 const TRIP = [["trip", "護照"], ["trip", "轉接頭"], ["buy", "牛奶"]];
 

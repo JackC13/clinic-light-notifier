@@ -35,7 +35,7 @@ export function title(row) {
     .filter(Boolean)
     .join(" ");
   const who = row.doctor ? `${row.doctor}${where ? `（${where}）` : ""}` : where;
-  return [`#${row.id}`, who, row.label].filter(Boolean).join(" ");
+  return [`#${row.num ?? row.id}`, who, row.label].filter(Boolean).join(" ");
 }
 
 function parseSent(s) {

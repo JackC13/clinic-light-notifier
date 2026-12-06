@@ -8,6 +8,7 @@ import { parseCommand } from "../src/commands.js";
 import { looksLikeNote } from "../src/capture.js";
 import { fmtMoney, parseAmount, parseDay, extractAmount } from "../src/expenses.js";
 import worker, { tick } from "../src/index.js";
+import { insertNumbered } from "../src/seq.js";
 
 const NOW = Date.parse("2026-12-07T04:00:00Z");     // 台北 12/7（一）12:00
 const cmd = (t) => parseCommand(t, NOW);
@@ -387,8 +388,8 @@ test("ledger: 完成 N M 完成兩筆記事，不會記帳", async (t) => {
   await say(t, env, "記 買 麵");            // #2
   const r = await say(t, env, "完成 1 2");
   assert.match(r.text, /完成：牛奶、麵/);
-  await say(t, env, "記 買 衛生紙");        // #3
-  assert.match((await say(t, env, "完成 3 45")).text, /完成：衛生紙/);
+  await say(t, env, "記 買 衛生紙");        // 記事清空了，這個聊天室從 #1 重新開始
+  assert.match((await say(t, env, "完成 1 45")).text, /完成：衛生紙/);
   assert.equal(rows(env, "SELECT * FROM notes").length, 0);
   assert.equal(rows(env, "SELECT * FROM expenses").length, 0);
 });
@@ -496,8 +497,8 @@ test("invited: 每個聊天室各自的帳、各自的照片，互看不到", as
   const g = await say(t, env, "花費", { chat: GUEST });
   assert.match(g.text, /花費 A\$10（1 筆）/);
   assert.doesNotMatch(g.text, /午餐/);
-  // 別的聊天室不能刪我的花費
-  assert.match((await say(t, env, "刪除花費 1", { chat: GUEST })).text, /找不到/);
+  // 別的聊天室不能刪我的花費（編號各聊天室自己算；按鈕帶的內部 id 也不能跨聊天室）
+  assert.match((await say(t, env, "刪除花費 2", { chat: GUEST })).text, /找不到花費 #2/);
   assert.match((await sendEvents(t, env, [{ postback: { a: "expundo", id: 1 } }], { chat: GUEST }))[0].messages[0].text, /已經刪除/);
   assert.equal(rows(env, "SELECT * FROM expenses").length, 2);
 
@@ -546,4 +547,174 @@ test("menu / 說明 有花費與單據", async (t) => {
   assert.match(JSON.stringify(menu.msgs[0]), /💰 花費[\s\S]*本月 \$85[\s\S]*📷 單據/);
   assert.match((await say(t, env, "說明")).text, /💰 花費[\s\S]*照片/);
   assert.match((await say(t, env, "花費 說明")).text, /花費 12\/7/);
+});
+
+// ───────────────────────── 每個聊天室自己的編號 ─────────────────────────
+
+const track = (env, chat, doctor = "王小明") => insertNumbered(env.DB, "trackings", chat, {
+  url: "u", my_number: 25, label: null, hosp: "CH", ampm: 1, service_id: "S1", doctor, room: "01診", last_number: null, sent: "",
+  by_checkin: 0, checkin_state: null, ahead: null, ahead_left: null, fail_count: 0, fail_alerted: 0, drop_alerted: 0,
+  created_at: NOW, next_check_at: NOW + 1e9,
+});
+
+test("numbers: 兩個聊天室各自從 #1 開始（記事、花費、提醒、追蹤）", async (t) => {
+  const env = makeEnv({ INVITED_PUSH: "on" });
+  await say(t, env, "加入 open", { chat: GUEST });
+  // 先在家人聊天室塞幾筆，讓全域 id 往前跑
+  await say(t, env, "花 85 午餐");
+  await say(t, env, "花 60 加油");
+  await say(t, env, "記 買 牛奶");
+  await say(t, env, "提醒 明天 8點 帶傘");
+  await track(env, FAMILY);
+  // 受邀聊天室的第一筆都是 #1
+  const e = await say(t, env, "花 10 咖啡", { chat: GUEST });
+  assert.match(e.text, /已記 #1 咖啡/);
+  assert.match((await say(t, env, "花費", { chat: GUEST })).text, /#1 .*咖啡/);
+  assert.match((await say(t, env, "記 買 麵", { chat: GUEST })).text, /#1 麵/);
+  assert.ok((await say(t, env, "提醒 明天 9點 倒垃圾", { chat: GUEST })).msgs[0].quickReply.items.some((i) => i.action.text === "取消提醒 1"));
+  assert.match((await say(t, env, "提醒列表", { chat: GUEST })).text, /#1 /);
+  await track(env, GUEST, "李醫師");
+  const list = await say(t, env, "列表", { chat: GUEST });
+  assert.match(list.text, /#1 李醫師/);
+  assert.ok(list.msgs[0].quickReply.items.some((i) => i.action.text === "取消 1"));
+  // 內部 id 是全域的，跟顯示編號不同
+  assert.ok(rows(env, "SELECT id FROM expenses WHERE chat_id = ?", GUEST)[0].id > 1);
+});
+
+test("numbers: 每個要編號的指令都用這個聊天室的編號", async (t) => {
+  const env = makeEnv({ INVITED_PUSH: "on" });
+  await say(t, env, "加入 open", { chat: GUEST });
+  // 家人先佔掉全域 id 1..N
+  for (const x of ["記 買 A", "記 買 B", "記 買 C"]) await say(t, env, x);
+  await say(t, env, "花 5 甲");
+  await say(t, env, "提醒 明天 8點 甲");
+  await track(env, FAMILY);
+
+  const A = { chat: GUEST };
+  await say(t, env, "記 買 牛奶", A);          // #1
+  await say(t, env, "記 帶 傘", A);            // #2
+  await say(t, env, "記 做 繳費", A);          // #3
+  assert.match((await say(t, env, "記事", A)).text, /#1 牛奶[\s\S]*#2 傘[\s\S]*#3 繳費/);
+  // 改
+  assert.match((await say(t, env, "改 2 大傘", A)).text, /已修改 #2：傘 → 大傘/);
+  assert.equal(rows(env, "SELECT text FROM notes WHERE chat_id = ? AND num = 2", GUEST)[0].text, "大傘");
+  // 備註（追蹤）、取消（追蹤）
+  await track(env, GUEST, "李醫師");
+  assert.match((await say(t, env, "備註 1 小孩", A)).text, /已加上備註：#1 李醫師/);
+  // 花費
+  await say(t, env, "花 10 咖啡", A);
+  await say(t, env, "花 20 茶", A);
+  assert.match((await say(t, env, "改花費 2 25", A)).text, /已修改 #2/);
+  assert.equal(rows(env, "SELECT cents FROM expenses WHERE chat_id = ? AND num = 2", GUEST)[0].cents, 2500);
+  assert.match((await say(t, env, "刪除花費 1", A)).text, /已刪除花費 #1 咖啡/);
+  // 提醒
+  await say(t, env, "提醒 明天 9點 倒垃圾", A);
+  assert.match((await say(t, env, "取消提醒 1", A)).text, /已取消提醒/);
+  assert.equal(rows(env, "SELECT * FROM reminders WHERE chat_id = ?", GUEST).length, 0);
+  assert.equal(rows(env, "SELECT * FROM reminders WHERE chat_id = ?", FAMILY).length, 1);   // 家人的沒動
+  // 附圖／看圖
+  await say(t, env, "附圖 2", A);
+  await sendEvents(t, env, [{ image: 1 }], A);
+  assert.match(rows(env, "SELECT image_key FROM notes WHERE chat_id = ? AND num = 2", GUEST)[0].image_key, /^[0-9a-f]{32}$/);
+  assert.equal(rows(env, "SELECT image_key FROM notes WHERE chat_id = ? AND num = 1", FAMILY)[0].image_key, null);
+  const show = await say(t, env, "看圖 2", A);
+  assert.match(JSON.stringify(show.msgs), /🖼 #2 大傘/);
+  // 完成多筆（只動這個聊天室）
+  assert.match((await say(t, env, "完成 1 3", A)).text, /完成：牛奶、繳費/);
+  assert.equal(rows(env, "SELECT * FROM notes WHERE chat_id = ?", FAMILY).length, 3);
+  // 刪除（刪記事）、取消追蹤
+  assert.match((await say(t, env, "刪除 2", A)).text, /已刪除記事：#2 大傘/);
+  assert.match((await say(t, env, "取消 1", A)).text, /已取消 #1 李醫師/);
+  assert.equal(rows(env, "SELECT * FROM trackings WHERE chat_id = ?", FAMILY).length, 1);
+});
+
+test("numbers: 記事和追蹤編號各自獨立；同號時照樣問你刪哪個", async (t) => {
+  const env = makeEnv();
+  await say(t, env, "記 買 牛奶");               // 記事 #1
+  await track(env, FAMILY);                      // 追蹤 #1
+  await track(env, FAMILY, "李醫師");            // 追蹤 #2
+  const ask = await say(t, env, "刪除 1");
+  assert.match(ask.text, /#1 同時有記事和追蹤/);
+  assert.deepEqual(ask.msgs[0].quickReply.items.map((i) => i.action.text), ["完成 1", "取消 1"]);
+  assert.equal(rows(env, "SELECT * FROM notes").length, 1);
+  assert.match((await say(t, env, "取消 1")).text, /已取消 #1 王小明/);
+  assert.match((await say(t, env, "刪除 2")).text, /已取消追蹤：#2 李醫師/);
+  assert.match((await say(t, env, "取消 7")).text, /找不到 #7/);
+  await say(t, env, "記 買 麵");                 // 記事 #2
+  assert.match((await say(t, env, "取消 2")).text, /追蹤裡沒有 #2。記事 #2 是「麵」/);
+});
+
+test("numbers: 刪掉最新的會補回同一號，刪中間的不補；按鈕帶內部 id，舊按鈕不會誤刪", async (t) => {
+  const env = makeEnv();
+  await say(t, env, "花 1 一");
+  await say(t, env, "花 2 二");
+  const third = await say(t, env, "花 3 三");
+  assert.match(third.text, /#3 三/);
+  // 撤銷鈕帶的是內部 id，不是 #3
+  const data = JSON.parse(third.msgs[0].quickReply.items[0].action.data);
+  assert.equal(data.a, "expundo");
+  assert.equal(data.id, rows(env, "SELECT id FROM expenses WHERE num = 3")[0].id);
+  await say(t, env, "刪除花費 2");               // 刪中間
+  assert.match((await say(t, env, "花 4 四")).text, /#4 四/);   // 不補 #2
+  await say(t, env, "刪除花費 4");               // 刪最新 → 下一筆用 #4
+  assert.match((await say(t, env, "花 5 五")).text, /#4 五/);
+  // 舊的撤銷鈕（#3 的內部 id）仍然只刪 #3，就算 #3 的號碼被別人用過
+  const undo = await sendEvents(t, env, [{ postback: data }]);
+  assert.match(undo[0].messages[0].text, /已撤銷花費 #3 三/);
+  assert.deepEqual(rows(env, "SELECT num, title FROM expenses ORDER BY num").map((r) => [r.num, r.title]), [[1, "一"], [4, "五"]]);
+  // 同一顆按鈕再按一次：已經刪除了
+  assert.match((await sendEvents(t, env, [{ postback: data }]))[0].messages[0].text, /已經刪除/);
+});
+
+test("numbers: 同時進來的好幾筆不會撞號（每筆都配到不同的編號）", async (t) => {
+  const env = makeEnv();
+  // 一個 webhook 同時 6 個記帳、6 個記事
+  const out = await sendEvents(t, env, [
+    ...[1, 2, 3, 4, 5, 6].map((n) => ({ text: `花 ${n} 項目${n}` })),
+    ...[1, 2, 3, 4, 5, 6].map((n) => ({ text: `記 買 物${n}` })),
+  ]);
+  assert.equal(out.length, 12);
+  assert.deepEqual(rows(env, "SELECT num FROM expenses ORDER BY num").map((r) => r.num), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(rows(env, "SELECT num FROM notes ORDER BY num").map((r) => r.num), [1, 2, 3, 4, 5, 6]);
+  // 直接併發呼叫（含兩個聊天室）
+  const all = await Promise.all([...Array(8)].map((_, i) => track(env, i % 2 ? FAMILY : GUEST, `醫${i}`)));
+  assert.deepEqual(all.filter((_, i) => i % 2).map((r) => r.num).sort((a, b) => a - b), [1, 2, 3, 4]);
+  assert.deepEqual(all.filter((_, i) => !(i % 2)).map((r) => r.num).sort((a, b) => a - b), [1, 2, 3, 4]);
+});
+
+test("numbers: 撞到唯一索引會重試（別的事件剛好搶走編號）", async () => {
+  const env = makeEnv();
+  await insertNumbered(env.DB, "notes", FAMILY, { category: "buy", text: "a", created_at: 1 });
+  // 模擬另一個事件在我們 INSERT 之前搶先拿到下一號：第一次執行先偷插一筆
+  const real = env.DB.prepare;
+  let stolen = false;
+  const db = { prepare: (sql) => {
+    const st = real(sql);
+    if (!/INSERT INTO notes/.test(sql) || stolen) return st;
+    return { bind: (...a) => ({ ...st.bind(...a), run: async () => {
+      stolen = true;
+      env.DB.raw.prepare("INSERT INTO notes (chat_id, num, category, text, created_at) VALUES (?, 2, 'buy', 'x', 1)").run(FAMILY);
+      return st.bind(...a).run();
+    } }) };
+  } };
+  // 第一次嘗試時 MAX 還是 1 → 算出 2，但 2 已被偷走 → 唯一索引擋下，重試得到 3
+  const r = await insertNumbered(db, "notes", FAMILY, { category: "buy", text: "b", created_at: 2 });
+  assert.equal(r.num, 3);
+});
+
+test("numbers: 遷移補號——依 id 順序、每個聊天室各自從 1 開始", () => {
+  const db = new DatabaseSync(":memory:");
+  const dir = new URL("../migrations/", import.meta.url);
+  const files = readdirSync(dir).sort();
+  for (const f of files.filter((f) => f < "0014")) db.exec(readFileSync(new URL(f, dir), "utf8"));
+  const ins = (chat, title) => db.prepare("INSERT INTO expenses (chat_id, cents, title, category, spent_on, created_at) VALUES (?, 1, ?, 'other', '2026-12-07', 1)").run(chat, title);
+  ins("A", "a1"); ins("A", "a2"); ins("B", "b1"); ins("A", "a3"); ins("B", "b2");
+  db.prepare("INSERT INTO notes (chat_id, category, text, created_at) VALUES ('B', 'buy', 'n', 1)").run();
+  db.prepare("INSERT INTO reminders (chat_id, text, due_at, created_at) VALUES ('B', 'r', 1, 1)").run();
+  db.exec(readFileSync(new URL(files.find((f) => f.startsWith("0014")), dir), "utf8"));
+  const got = db.prepare("SELECT chat_id, title, num FROM expenses ORDER BY id").all().map((r) => `${r.chat_id}${r.num}:${r.title}`);
+  assert.deepEqual(got, ["A1:a1", "A2:a2", "B1:b1", "A3:a3", "B2:b2"]);
+  assert.equal(db.prepare("SELECT num FROM notes").get().num, 1);
+  assert.equal(db.prepare("SELECT num FROM reminders").get().num, 1);
+  assert.throws(() => db.prepare("INSERT INTO expenses (chat_id, num, cents, title, category, spent_on, created_at) VALUES ('A', 1, 1, 'x', 'o', 'd', 1)").run(), /UNIQUE/);
 });
