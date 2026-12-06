@@ -12,7 +12,7 @@
 
 import { hospitalByAlias, ampmByAlias } from "./ntuh.js";
 import { parseWhen } from "./when.js";
-import { parseLedger, parseExpense, parseDoneWithAmount } from "./expenses.js";
+import { parseLedger, parseExpense } from "./expenses.js";
 
 const URL_RE = /https?:\/\/[^\s<>"'，。]+/i;
 const NUM_RE = /^(\d{1,4})號?$/;
@@ -153,9 +153,6 @@ export function parseCommand(raw, now = Date.now()) {
     ?? q.match(/^(?:我們?|大家)?(?:還)?有(?:什麼|甚麼|啥|哪些)(?:東西)?(?:要|需要|得)?(出國(?:要)?帶|出國(?:要)?買|買|帶)(?:的)?$/);
   if (ask) return { cmd: "notes", category: /出國/.test(ask[1]) ? "trip" : ask[1] === "買" ? "buy" : "bring" };
   if (["完成", "勾", "done"].includes(key)) {
-    // 完成 3 $45：買好了順便記花費
-    const withAmount = parseDoneWithAmount(tokens);
-    if (withAmount) return { cmd: "noteDone", ids: [withAmount.id], amount: withAmount.cents };
     const ids = tokens.join(" ").match(/\d+/g)?.map(Number) ?? [];
     if (!ids.length) return { cmd: "usage", reason: "格式：完成 3（可一次多筆：完成 3 5 7）" };
     return { cmd: "noteDone", ids };

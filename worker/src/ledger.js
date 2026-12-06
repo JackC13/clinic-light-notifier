@@ -6,7 +6,7 @@
 
 import { textMsg, quickPostback, quickText, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
 import { memberName, logHistory } from "./history.js";
-import { EXPENSE_HELP, MAX_PHOTOS_PER_DAY, expCat, categorize, fmtMoney, fmtDay, taipeiDay, addDays } from "./expenses.js";
+import { EXPENSE_HELP, MAX_PHOTOS_PER_DAY, expCat, fmtMoney, fmtDay, taipeiDay, addDays } from "./expenses.js";
 
 const PHOTO_TTL = 5 * 60_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -80,11 +80,6 @@ export async function expEdit(cmd, ctx) {
   const before = `${row.title} ${fmtMoney(row.cents, cur)}`, after = `${title} ${fmtMoney(cents, cur)}`;
   await logHistory(ctx, [{ kind: "expense", action: "edit", ref_id: row.id, text: `${before} → ${after}` }]);
   return textMsg(`✏️ 已修改 #${row.id}：${before} → ${after}（${expCat(category).name}）`, [quickText("💰 本月花費", "花費")]);
-}
-
-/** 「完成 3 $45」：把記事的名稱當成花費名稱 */
-export function noteExpense(ctx, note, cents) {
-  return addExpense(ctx, { cents, title: note.text.slice(0, 30), category: categorize(note.text) });
 }
 
 export async function currencyCmd(cmd, ctx) {

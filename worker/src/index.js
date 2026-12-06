@@ -16,7 +16,7 @@ import {
   authList, authRemove, mutedChats, PUSH_OFF,
 } from "./access.js";
 import {
-  noteExpense, expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
+  expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
   dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos,
 } from "./ledger.js";
 import { fmtMoney } from "./expenses.js";
@@ -736,29 +736,13 @@ async function noteAdd(cmd, ctx) {
 
 async function noteDone(cmd, ctx) {
   const db = ctx.env.DB;
-  let { ids, amount = null } = cmd;
-  // 「完成 3 45」：3 是買的記事、45 不是這個聊天室的記事編號 → 45 是花的錢（兩個都是記事編號就照舊當兩筆完成）
-  if (amount === null && ids.length === 2 && ids[1] <= 999_999) {
-    const { results: both } = await db.prepare("SELECT id, category FROM notes WHERE chat_id = ? AND id IN (?, ?)").bind(ctx.chatId, ids[0], ids[1]).all();
-    if (both.some((n) => n.id === ids[0] && n.category === "buy") && !both.some((n) => n.id === ids[1])) {
-      amount = ids[1] * 100;
-      ids = [ids[0]];
-    }
-  }
-  const marks = ids.map(() => "?").join(",");
-  const { results } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...ids).all();
-  if (!results.length) return `找不到 ${ids.map((i) => `#${i}`).join("、")}，輸入「記事」查看編號`;
+  const marks = cmd.ids.map(() => "?").join(",");
+  const { results } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...cmd.ids).all();
+  if (!results.length) return `找不到 ${cmd.ids.map((i) => `#${i}`).join("、")}，輸入「記事」查看編號`;
   await deleteImages(ctx.env, results);
-  await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...ids).run();
+  await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...cmd.ids).run();
   await logHistory(ctx, noteHist("done", results));
-  let head = `✔️ 完成：${results.map((n) => n.text).join("、")}`;
-  const quick = [];
-  if (amount !== null && results.length === 1) {
-    const e = await noteExpense(ctx, results[0], amount);
-    head += `\n${e.line}`;
-    quick.push(quickPostback("↩️ 撤銷花費", { a: "expundo", id: e.id }, "撤銷花費"));
-  }
-  return notesReply(ctx, head, quick);
+  return notesReply(ctx, `✔️ 完成：${results.map((n) => n.text).join("、")}`);
 }
 
 /** 「刪除 30」：刪記事；編號只在追蹤裡才取消追蹤；兩邊都有就問 */

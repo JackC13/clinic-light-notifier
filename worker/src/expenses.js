@@ -384,17 +384,6 @@ export function parseLedger(raw, now = Date.now()) {
   return null;
 }
 
-/**
- * 完成 3 $45 / 完成 3 45元 / 完成 3 花45：確定第二個是金額才回傳 { id, cents }。
- * 純數字的「完成 3 45」跟「完成 3 5（兩筆記事）」長一樣，留給執行時看編號存不存在再決定。
- */
-export function parseDoneWithAmount(tokens) {
-  if (tokens.length !== 2 || !/^#?\d+$/.test(tokens[0])) return null;
-  if (!/[$元塊圓.]/.test(tokens[1]) && !tokens[1].startsWith("花")) return null;
-  const cents = parseAmount(tokens[1].replace(/^花/, ""));
-  return cents ? { id: parseInt(tokens[0].replace("#", ""), 10), cents } : null;
-}
-
 export const EXPENSE_HELP = [
   "💰 花費紀錄（群組共用一本帳）",
   "",
@@ -406,10 +395,6 @@ export const EXPENSE_HELP = [
   "▶ 花 85 午餐 #小孩　（指定分類）",
   "分類自動猜：🍽 餐飲｜🚗 交通｜🧴 日用｜💊 醫療｜🍼 小孩｜📦 其他",
   "記錯按「撤銷」，或：刪除花費 12　/　改花費 12 90",
-  "",
-  "【買東西順便記】",
-  "▶ 完成 3 $45　（記事 #3 買好了，花了 45）",
-  "  完成 3 45 也行：第二個數字不是記事編號時當成金額",
   "",
   "【查詢】",
   "▶ 花費　（這個月：總額、分類、每個人、最近幾筆）",

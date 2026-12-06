@@ -61,10 +61,10 @@ test("expense: 不跟其他指令、閒聊搶", () => {
   assert.equal(cmd("花費 85 午餐").cmd, "expAdd");
 });
 
-test("expense: 完成 3 $45 / 完成 3 45元", () => {
-  assert.deepEqual(cmd("完成 3 $45"), { cmd: "noteDone", ids: [3], amount: 4500 });
-  assert.deepEqual(cmd("完成3 45元"), { cmd: "noteDone", ids: [3], amount: 4500 });
-  assert.deepEqual(cmd("完成 3 花32.5"), { cmd: "noteDone", ids: [3], amount: 3250 });
+test("expense: 完成 N M 跟以前一樣，不記帳", () => {
+  assert.deepEqual(cmd("完成 3 45"), { cmd: "noteDone", ids: [3, 45] });
+  assert.deepEqual(cmd("完成 3 $45"), { cmd: "noteDone", ids: [3, 45] });
+  assert.deepEqual(cmd("完成3 45元"), { cmd: "noteDone", ids: [3, 45] });
 });
 
 test("expense: 查詢、改、刪、幣別", () => {
@@ -221,20 +221,16 @@ test("ledger: 幣別", async (t) => {
   assert.match((await say(t, env, "午餐 10")).text, /午餐 \$10（/);
 });
 
-test("ledger: 完成 3 45 連動記事", async (t) => {
+test("ledger: 完成 N M 完成兩筆記事，不會記帳", async (t) => {
   const env = makeEnv();
   await say(t, env, "記 買 牛奶");          // #1
-  await say(t, env, "記 帶 健保卡");        // #2
-  assert.match((await say(t, env, "完成 1 45")).text, /完成：牛奶[\s\S]*💰 已記 #1 牛奶 \$45（餐飲/);
-  assert.equal(rows(env, "SELECT * FROM notes").length, 1);
-  // 兩個都是記事編號 → 照舊兩筆都完成，不記帳
-  await say(t, env, "記 買 麵");            // #3
-  const r = await say(t, env, "完成 2 3");
-  assert.match(r.text, /完成：健保卡、麵/);
-  assert.equal(rows(env, "SELECT * FROM expenses").length, 1);
-  await say(t, env, "記 買 衛生紙");        // #4
-  assert.match((await say(t, env, "完成 4 $32.5")).text, /衛生紙 \$32\.5（日用/);
+  await say(t, env, "記 買 麵");            // #2
+  const r = await say(t, env, "完成 1 2");
+  assert.match(r.text, /完成：牛奶、麵/);
+  await say(t, env, "記 買 衛生紙");        // #3
+  assert.match((await say(t, env, "完成 3 45")).text, /完成：衛生紙/);
   assert.equal(rows(env, "SELECT * FROM notes").length, 0);
+  assert.equal(rows(env, "SELECT * FROM expenses").length, 0);
 });
 
 test("ledger: 不影響既有指令（備註 3、刪除 3、追蹤）", async (t) => {
@@ -389,5 +385,5 @@ test("menu / 說明 有花費與單據", async (t) => {
   const menu = await say(t, env, "選單");
   assert.match(JSON.stringify(menu.msgs[0]), /💰 花費[\s\S]*本月 \$85[\s\S]*📷 單據/);
   assert.match((await say(t, env, "說明")).text, /💰 花費[\s\S]*照片/);
-  assert.match((await say(t, env, "花費 說明")).text, /完成 3 \$45/);
+  assert.match((await say(t, env, "花費 說明")).text, /花費 12\/7/);
 });
