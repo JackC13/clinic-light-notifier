@@ -8,6 +8,7 @@
 
 import { QUESTION, parseBulkDone } from "./commands.js";
 import { parseTaipeiTime } from "./ai.js";
+import { looksLikeExpense } from "./expenses.js";
 import { formatWhen, local } from "./when.js";
 
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
@@ -38,6 +39,8 @@ export function looksLikeNote(raw) {
   const text = String(raw ?? "").replace(/　/g, " ").trim();
   if (text.length < 3 || text.length > MAX_LENGTH || /https?:\/\//i.test(text)) return false;
   if (QUESTION.test(text) || PAST.test(text) || DONE_TALK.test(text) || parseBulkDone(text)) return false;
+  // 花費（「午餐 85」「加油 60」「花 85 午餐」）是記帳，不是記事，也不要把金額送給 AI
+  if (looksLikeExpense(text)) return false;
   return HINT.test(text);
 }
 

@@ -12,6 +12,7 @@
 
 import { hospitalByAlias, ampmByAlias } from "./ntuh.js";
 import { parseWhen } from "./when.js";
+import { parseLedger, parseExpense, parseDoneWithAmount } from "./expenses.js";
 
 const URL_RE = /https?:\/\/[^\s<>"'，。]+/i;
 const NUM_RE = /^(\d{1,4})號?$/;
@@ -59,6 +60,10 @@ export function parseCommand(raw, now = Date.now()) {
 
   const num = text.match(NUM_RE);
   if (num) return { cmd: "number", number: parseInt(num[1], 10) };
+
+  // 花費、照片（有明確關鍵字的；沒有動詞的「午餐 85」放在最後才試）
+  const ledger = parseLedger(text, now) ?? parseExpense(text, now, false);
+  if (ledger) return ledger;
 
   if (["追蹤", "追踪", "track", "新增"].includes(key)) {
     const body = tokens.join(" ");
@@ -148,6 +153,9 @@ export function parseCommand(raw, now = Date.now()) {
     ?? q.match(/^(?:我們?|大家)?(?:還)?有(?:什麼|甚麼|啥|哪些)(?:東西)?(?:要|需要|得)?(出國(?:要)?帶|出國(?:要)?買|買|帶)(?:的)?$/);
   if (ask) return { cmd: "notes", category: /出國/.test(ask[1]) ? "trip" : ask[1] === "買" ? "buy" : "bring" };
   if (["完成", "勾", "done"].includes(key)) {
+    // 完成 3 $45：買好了順便記花費
+    const withAmount = parseDoneWithAmount(tokens);
+    if (withAmount) return { cmd: "noteDone", ids: [withAmount.id], amount: withAmount.cents };
     const ids = tokens.join(" ").match(/\d+/g)?.map(Number) ?? [];
     if (!ids.length) return { cmd: "usage", reason: "格式：完成 3（可一次多筆：完成 3 5 7）" };
     return { cmd: "noteDone", ids };
@@ -174,6 +182,8 @@ export function parseCommand(raw, now = Date.now()) {
   }
   if (["備註", "註記"].includes(key)) {
     const m = tokens.join(" ").match(/^#?(\d+)\s*(.*)$/);
+    // 「備註 超市收據」：剛存完照片時，補在最後那張（沒有照片就當格式錯誤）
+    if (!m && tokens.length) return { cmd: "dayPhotoCaption", day: null, n: null, text: tokens.join(" ").slice(0, 60), orUsage: true };
     if (!m) return { cmd: "usage", reason: "格式：備註 3 帶健保卡和報告（不寫內容＝清除備註）" };
     return { cmd: "label", id: parseInt(m[1], 10), text: m[2].trim().slice(0, 60) || null };
   }
@@ -183,7 +193,7 @@ export function parseCommand(raw, now = Date.now()) {
     return { cmd: "diagnose", hosp: terms.hosp, ampm: terms.ampm };
   }
 
-  return parseRemind(text, now) ?? noteWithDate(text, now) ?? parseNaturalNote(text);
+  return parseRemind(text, now) ?? noteWithDate(text, now) ?? parseNaturalNote(text) ?? parseExpense(text, now);
 }
 
 // ── 提醒：「提醒 明天 8點 帶傘」「明天晚上提醒我繳費」「30分鐘後提醒 關火」 ──
@@ -535,6 +545,13 @@ export const HELP = [
   "▶ 記事 說明　（記事本完整用法）",
   "▶ 歷史　/　歷史 記事　/　歷史 追蹤　/　歷史 牛奶",
   "  誰在什麼時候記了、完成了什麼",
+  "",
+  "💰 花費（不用 AI）",
+  "▶ 花 85 午餐　/　午餐 85　/　昨天 午餐 85",
+  "▶ 花費　/　花費 上個月　/　花費 12/7",
+  "▶ 照片　（5 分鐘內傳的照片／單據存到今天）／照片 12/7（看那天）",
+  "▶ 完成 3 $45　（買好了順便記花費）",
+  "▶ 花費 說明　（完整用法）",
   "",
   "⏰ 提醒",
   "▶ 提醒 明天 8點 帶傘　/　提醒 10/8 繳費",

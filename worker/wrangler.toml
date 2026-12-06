@@ -30,6 +30,11 @@ INVITED_AI_DAILY_LIMIT = "20"
 # 設 "on" 才開放看診追蹤通知、定時提醒（推播會用掉 LINE 每月額度）
 INVITED_PUSH = "off"
 
+# 每天的照片：超過幾天自動刪除（沒設＝永久保留；KV 免費 1GB）
+# PHOTO_RETENTION_DAYS = "365"
+# 受邀聊天室每天最多存幾張照片
+INVITED_PHOTO_DAILY_LIMIT = "10"
+
 # 機密用 wrangler secret put 設定，不要寫在這裡：
 #   LINE_CHANNEL_ACCESS_TOKEN
 #   LINE_CHANNEL_SECRET

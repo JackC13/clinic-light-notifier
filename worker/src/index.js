@@ -15,6 +15,11 @@ import {
   familyChats, isInvited, invitedPush, invitedAiLimit, parseInvite, isRightCode, tryJoin,
   authList, authRemove, mutedChats, PUSH_OFF,
 } from "./access.js";
+import {
+  noteExpense, expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
+  dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos,
+} from "./ledger.js";
+import { fmtMoney } from "./expenses.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
@@ -134,7 +139,7 @@ async function runCommand(cmd, ctx) {
   switch (cmd.cmd) {
     case "authList": return authList(ctx);
     case "authRemove": return authRemove(cmd.id, ctx);
-    case "help": return textMsg(ctx.canPush ? HELP : `${PUSH_OFF}\n\n${HELP}`, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明")]);
+    case "help": return textMsg(ctx.canPush ? HELP : `${PUSH_OFF}\n\n${HELP}`, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明"), quickText("💰 花費說明", "花費 說明")]);
     case "noteHelp": return textMsg(NOTE_HELP, [
       quickText("📝 看記事", "記事"), quickText("🛒 買什麼", "記事 買"), quickText("🎒 帶什麼", "記事 帶"),
       quickText("✈️ 出國", "記事 出國"), quickText("☰ 選單", "選單"),
@@ -162,6 +167,17 @@ async function runCommand(cmd, ctx) {
     case "remind": return remind(cmd, ctx);
     case "remindList": return remindList(ctx);
     case "remindCancel": return remindCancel(cmd.id, ctx);
+    case "expAdd": return expAdd(cmd, ctx);
+    case "expDelete": return expDelete(cmd.id, ctx);
+    case "expEdit": return expEdit(cmd, ctx);
+    case "expQuery": return expQuery(cmd, ctx);
+    case "expHelp": return expHelp();
+    case "currency": return currencyCmd(cmd, ctx);
+    case "dayPhotoAsk": return dayPhotoAsk(cmd, ctx);
+    case "dayPhotoList": return dayPhotoList(cmd, ctx);
+    case "dayPhotoShow": return dayPhotoShow(cmd, ctx);
+    case "dayPhotoCaption": return dayPhotoCaption(cmd, ctx);
+    case "dayPhotoDelete": return dayPhotoDelete(cmd, ctx);
     case "photoAsk": return photoAsk(cmd.id, ctx);
     case "photoShow": return photoShow(cmd.id, ctx);
     case "image": return onImage(cmd, ctx);
@@ -365,6 +381,8 @@ async function onPostback(d, ctx) {
   if (d.a === "p") return guide({ hosp: d.h, ampm: d.p, number: d.n }, ctx);
   if (d.a === "photo") return photoAsk(Number(d.id), ctx);
   if (d.a === "hint") return HINTS[d.k] ?? null;
+  if (d.a === "expundo") return expDelete(Number(d.id), ctx, true);
+  if (d.a === "dphoto") return dayPhotoById(Number(d.id), ctx);
   if (d.a === "bulk") return noteBulkAnswer(d, ctx);
   if (d.a === "undo" && Array.isArray(d.ids) && d.ids.length) {
     const ids = d.ids.map(Number).filter(Number.isInteger).slice(0, 20);
@@ -518,6 +536,16 @@ const HINTS = {
   ai: textMsg("🤖 開頭叫「小弟」（或辦事小弟、小幫手、AI），或在群組 @機器人：\n　小弟 明天要帶什麼？\n　辦事小弟 幫我記週五要買牛奶和吐司\n　小弟 小孩發燒 38 度要注意什麼？"),
   lookup: textMsg("🔎 直接輸入「燈號 醫師名」\n例：燈號 王小明"),
   track: textMsg("🩺 直接輸入「追蹤 號碼 醫師名」最快\n例：追蹤 25 王小明\n\n或用按鈕一步一步選：", [quickText("用按鈕選", "追蹤")]),
+  expense: textMsg([
+    "💰 直接打字就能記帳：",
+    "　花 85 午餐　/　午餐 85　/　warehouse 32.5",
+    "　昨天 午餐 85　/　12/5 加油 60",
+    "　花 85 午餐 #小孩　（指定分類）",
+    "",
+    "查：花費　/　花費 上個月　/　花費 12/7",
+    "收據、價目牌的照片：先說「照片」再傳（5 分鐘內都存到今天）",
+    "完整用法：花費 說明",
+  ].join("\n")),
   note: textMsg([
     "✏️ 直接打字就能記：",
     "　帶保鮮盒、買麵、買晚餐",
@@ -544,9 +572,10 @@ const THEME = {
 
 async function menuCard(ctx) {
   const db = ctx.env.DB;
-  const [t, n] = await Promise.all([
+  const [t, n, spent] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS c FROM trackings WHERE chat_id = ?").bind(ctx.chatId).first(),
     db.prepare("SELECT COUNT(*) AS c FROM notes WHERE chat_id = ?").bind(ctx.chatId).first(),
+    monthTotal(ctx),
   ]);
 
   const btn = (label, action, primary = false) => ({
@@ -607,12 +636,16 @@ async function menuCard(ctx) {
         row(msg("看記事", "記事", true), hint("記一筆", "note")),
         row(msg("⏰ 提醒列表", "提醒列表"), msg("記事說明", "記事 說明")),
         row(msg("📜 歷史紀錄", "歷史")),
+        { type: "separator", margin: "lg", color: THEME.blueSoft },
+        section("💰 花費", spent?.n ? `本月 ${fmtMoney(spent.total, spent.currency)}` : "本月沒有"),
+        row(msg("花費", "花費", true), msg("📷 單據", "照片")),
+        row(hint("記一筆", "expense"), msg("花費說明", "花費 說明")),
         ...(aiProvider(ctx.env) ? [row(hint("🤖 叫辦事小弟", "ai"))] : []),
       ],
     },
     styles: { header: { separator: false } },
   };
-  return { type: "flex", altText: `☰ 選單（追蹤中 ${t.c} 筆、記事 ${n.c} 筆）`, contents: bubble };
+  return { type: "flex", altText: `☰ 選單（追蹤中 ${t.c} 筆、記事 ${n.c} 筆${spent?.n ? `、本月花費 ${fmtMoney(spent.total, spent.currency)}` : ""}）`, contents: bubble };
 }
 
 // ───────────────────────── 記事本 / 備註 ─────────────────────────
@@ -703,13 +736,29 @@ async function noteAdd(cmd, ctx) {
 
 async function noteDone(cmd, ctx) {
   const db = ctx.env.DB;
-  const marks = cmd.ids.map(() => "?").join(",");
-  const { results } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...cmd.ids).all();
-  if (!results.length) return `找不到 ${cmd.ids.map((i) => `#${i}`).join("、")}，輸入「記事」查看編號`;
+  let { ids, amount = null } = cmd;
+  // 「完成 3 45」：3 是買的記事、45 不是這個聊天室的記事編號 → 45 是花的錢（兩個都是記事編號就照舊當兩筆完成）
+  if (amount === null && ids.length === 2 && ids[1] <= 999_999) {
+    const { results: both } = await db.prepare("SELECT id, category FROM notes WHERE chat_id = ? AND id IN (?, ?)").bind(ctx.chatId, ids[0], ids[1]).all();
+    if (both.some((n) => n.id === ids[0] && n.category === "buy") && !both.some((n) => n.id === ids[1])) {
+      amount = ids[1] * 100;
+      ids = [ids[0]];
+    }
+  }
+  const marks = ids.map(() => "?").join(",");
+  const { results } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...ids).all();
+  if (!results.length) return `找不到 ${ids.map((i) => `#${i}`).join("、")}，輸入「記事」查看編號`;
   await deleteImages(ctx.env, results);
-  await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...cmd.ids).run();
+  await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...ids).run();
   await logHistory(ctx, noteHist("done", results));
-  return notesReply(ctx, `✔️ 完成：${results.map((n) => n.text).join("、")}`);
+  let head = `✔️ 完成：${results.map((n) => n.text).join("、")}`;
+  const quick = [];
+  if (amount !== null && results.length === 1) {
+    const e = await noteExpense(ctx, results[0], amount);
+    head += `\n${e.line}`;
+    quick.push(quickPostback("↩️ 撤銷花費", { a: "expundo", id: e.id }, "撤銷花費"));
+  }
+  return notesReply(ctx, head, quick);
 }
 
 /** 「刪除 30」：刪記事；編號只在追蹤裡才取消追蹤；兩邊都有就問 */
@@ -1153,11 +1202,15 @@ async function photoAsk(id, ctx) {
   if (!ctx.env.IMAGES) return "❌ 附圖功能尚未設定（wrangler.toml 缺少 IMAGES 的 KV 設定）";
   await ctx.env.DB.prepare("INSERT OR REPLACE INTO pending_photo (chat_id, user_id, note_id, expires_at) VALUES (?, ?, ?, ?)")
     .bind(ctx.chatId, ctx.userId, id, ctx.now + PHOTO_TTL).run();
+  await ctx.env.DB.prepare("DELETE FROM pending_day_photo WHERE chat_id = ? AND user_id = ?").bind(ctx.chatId, ctx.userId).run();   // 不要同時等兩種照片
   return textMsg(`📷 請在 5 分鐘內傳一張照片給「${note.text}」`, [quickCamera(), quickCameraRoll()]);
 }
 
 async function onImage(cmd, ctx) {
   const db = ctx.env.DB;
+  // 先說了「照片」：存到那一天（沒有在等照片時回傳 undefined，照舊流程）
+  const day = await dayPhotoOnImage(cmd, ctx);
+  if (day !== undefined) return day;
   const p = await db.prepare("SELECT * FROM pending_photo WHERE chat_id = ? AND user_id = ?").bind(ctx.chatId, ctx.userId).first();
   if (!p || p.expires_at < ctx.now) {
     // 一般照片：不回應，只記下編號，之後「小弟 幫我看這張」用得到
@@ -1224,6 +1277,7 @@ export async function tick(env, now) {
   const cfg = loadConfig(env);
   await env.DB.prepare("DELETE FROM pending WHERE expires_at < ?").bind(now).run();
   await env.DB.prepare("DELETE FROM pending_photo WHERE expires_at < ?").bind(now).run();
+  await env.DB.prepare("DELETE FROM pending_day_photo WHERE expires_at < ?").bind(now).run();
   await env.DB.prepare("DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?").bind(now - BULK_TTL).run();
   // 每小時清一次舊資料：歷史保留 1 年、照片編號保留 1 天
   if (now % 3_600_000 < 60_000) {
@@ -1231,6 +1285,7 @@ export async function tick(env, now) {
       env.DB.prepare("DELETE FROM history WHERE created_at < ?").bind(now - 365 * 86400_000),
       env.DB.prepare("DELETE FROM last_media WHERE created_at < ?").bind(now - 86400_000),
     ]).catch((e) => console.error("cleanup:", e));
+    await cleanupPhotos(env, now).catch((e) => console.error("photo cleanup:", e));
   }
 
   // 到期的提醒

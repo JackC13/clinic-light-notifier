@@ -42,6 +42,8 @@ export async function logHistory(ctx, items, opt = {}) {
 export const ACTION_LABEL = {
   "note:add": "＋ 記下", "note:done": "✔️ 完成", "note:delete": "🗑 刪除", "note:undo": "↩️ 撤銷",
   "note:edit": "✏️ 修改", "note:clear": "🧹 清空",
+  "expense:add": "💰 記花費", "expense:delete": "🗑 刪花費", "expense:undo": "↩️ 撤銷花費", "expense:edit": "✏️ 改花費",
+  "photo:delete": "🗑 刪照片",
   "track:add": "🩺 開始追蹤", "track:cancel": "⏹ 取消追蹤", "track:end": "🏁 結束追蹤",
 };
 
