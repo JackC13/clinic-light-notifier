@@ -75,10 +75,27 @@ export default {
 
 // ───────────────────────── 事件 ─────────────────────────
 
+// ── Webhook 重送去重：同一個 webhookEventId 只處理一次（D1 kv 表，tick 會清掉 1 小時前的） ──
+const EVENT_TTL = 3600_000;
+
+async function seenEvent(env, event) {
+  const id = event.webhookEventId;
+  if (!id || !env.DB) return false;
+  try {
+    const r = await env.DB.prepare("INSERT OR IGNORE INTO kv (key, value, updated_at) VALUES (?, '1', ?)")
+      .bind(`ev:${id}`, Date.now()).run();
+    return r.meta.changes === 0;
+  } catch (e) {
+    console.error("事件去重失敗（照常處理）:", e);
+    return false;
+  }
+}
+
 async function handleEvent(event, env, origin, exec) {
   const src = event.source ?? {};
   const chatId = src.groupId ?? src.roomId ?? src.userId;
   if (!chatId || !event.replyToken) return;
+  if (await seenEvent(env, event)) return;
 
   let cmd = null;
   if (event.type === "message" && event.message?.type === "text") {
@@ -424,6 +441,12 @@ function clinicsFlex(clinics, hosp, ampm, n) {
   ];
 }
 
+/** 用內部 id 找這個聊天室的那一列，找到才交給原本以編號運作的處理；找不到就說已經沒有了 */
+async function byId(table, id, ctx, fn, gone) {
+  const row = await ctx.env.DB.prepare(`SELECT num FROM ${table} WHERE id = ? AND chat_id = ?`).bind(Number(id), ctx.chatId).first();
+  return row ? fn(row.num) : gone;
+}
+
 async function onPostback(d, ctx, params = null) {
   if (d.a === "h") return guide({ hosp: d.h, number: d.n }, ctx);
   if (d.a === "p") return guide({ hosp: d.h, ampm: d.p, number: d.n }, ctx);
@@ -438,6 +461,11 @@ async function onPostback(d, ctx, params = null) {
   if (d.a === "dphoto") return dayPhotoById(Number(d.id), ctx);
   if (d.a === "bulk") return noteBulkAnswer(d, ctx);
   if (d.a === "ann") return announceAnswer(d, ctx);
+  // 按鈕帶內部 id：訊息留在聊天室很久，編號可能已被別的項目用掉，不能用編號
+  if (d.a === "ndone") return byId("notes", d.id, ctx, (n) => noteDone({ ids: [n] }, ctx), "這筆記事已經完成或刪除了");
+  if (d.a === "tcancel") return byId("trackings", d.id, ctx, (n) => cancel({ id: n }, ctx), "這筆追蹤已經取消或結束了");
+  if (d.a === "rcancel") return byId("reminders", d.id, ctx, (n) => remindCancel(n, ctx), "這個提醒已經取消或發出了");
+  if (d.a === "pshow") return photoShow({ id: Number(d.id) }, ctx);
   if (d.a === "undo" && Array.isArray(d.ids) && d.ids.length) {
     const ids = d.ids.map(Number).filter(Number.isInteger).slice(0, 20);
     const marks = ids.map(() => "?").join(",");
@@ -559,7 +587,7 @@ async function listReply(ctx) {
     const warn = (r.by_checkin ? "（依報到順序）" : "") + (r.fail_alerted ? "（⚠️ 讀取異常）" : "");
     lines.push("", title(r), `  你是 ${r.my_number} 號｜${s}${warn}｜${fmtTime(r.created_at)} 加入`);
   }
-  const quick = rows.map((r) => quickText(`取消 #${r.num}`, `取消 ${r.num}`));
+  const quick = rows.map((r) => quickPostback(`取消 #${r.num}`, { a: "tcancel", id: r.id }, `取消 ${r.num}`));
   return textMsg(lines.join("\n"), quick);
 }
 
@@ -573,8 +601,8 @@ async function cancel(cmd, ctx) {
   }
   const row = await db.prepare("SELECT * FROM trackings WHERE num = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
   if (!row) {
-    const note = await db.prepare("SELECT text FROM notes WHERE num = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
-    if (note) return textMsg(`追蹤裡沒有 #${cmd.id}。記事 #${cmd.id} 是「${note.text}」，要刪記事請用：刪除 ${cmd.id}`, [quickText(`🗑 刪除記事 #${cmd.id}`, `刪除 ${cmd.id}`)]);
+    const note = await db.prepare("SELECT id, text FROM notes WHERE num = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
+    if (note) return textMsg(`追蹤裡沒有 #${cmd.id}。記事 #${cmd.id} 是「${note.text}」，要刪記事請用：刪除 ${cmd.id}`, [quickPostback(`🗑 刪除記事 #${cmd.id}`, { a: "ndone", id: note.id }, `刪除 ${cmd.id}`)]);
     return `找不到 #${cmd.id}，輸入「列表」查看編號`;
   }
   await db.prepare("DELETE FROM trackings WHERE id = ?").bind(row.id).run();
@@ -763,8 +791,8 @@ async function notesReply(ctx, header = null, extraQuick = [], category = null) 
   if (only && all.length > results.length) lines.push(`其他分類還有 ${all.length - results.length} 筆，輸入「記事」看全部`);
   const quick = [
     ...extraQuick,
-    ...results.filter((n) => n.image_key).map((n) => quickText(`🖼 看圖 #${n.num} ${n.text}`, `看圖 ${n.num}`)),
-    ...results.map((n) => quickText(`完成 #${n.num} ${n.text}`, `完成 ${n.num}`)),
+    ...results.filter((n) => n.image_key).map((n) => quickPostback(`🖼 看圖 #${n.num} ${n.text}`, { a: "pshow", id: n.id }, `看圖 ${n.num}`)),
+    ...results.map((n) => quickPostback(`完成 #${n.num} ${n.text}`, { a: "ndone", id: n.id }, `完成 ${n.num}`)),
   ];
   return textMsg(lines.join("\n"), quick);
 }
@@ -804,6 +832,9 @@ async function noteAdd(cmd, ctx) {
       remindQuick = quickDatetime("⏰ 改時間", { a: "rtime", id: rem.id }, datetimeOpts(ctx.now));
     }
   }
+  // 「買菜 250」這種記事結尾帶金額：多半想記花費，記事照記，但提醒一下怎麼記花費
+  const priced = entries.map((e) => e.text.match(/^(.*?)\s+(\d+(?:\.\d{1,2})?)\s*(?:元|塊)?$/)).find(Boolean);
+  if (priced && !cmd.viaAi) head += `\n💡 這是記事。要記花費請打：花 ${priced[2]} ${priced[1].replace(/^買/, "")}`;
   // 沒設到提醒的記事：給一個「⏰ 設提醒」選擇器（之後才想到要提醒也行）
   if (!remindQuick && ctx.canPush) remindQuick = quickDatetime("⏰ 設提醒", { a: "nrem", ids: ids.slice(0, 8) }, datetimeOpts(ctx.now));
   // 附圖按鈕：一次記多項時，每項各一個（快速回覆最多 13 個）
@@ -814,7 +845,7 @@ async function noteAdd(cmd, ctx) {
   if (cmd.viaAi) head = `🤖 ${head}\n記錯了按「撤銷」，或輸入：刪除 ${nums.join(" ")}`;
 
   // 口語觸發：簡短回覆，附「撤銷」與「完成」按鈕（快速回覆最多 13 個）
-  const doneQuick = ids.slice(0, 4).map((id, i) => quickText(`✔️ 完成 #${nums[i]} ${entries[i].text}`, `完成 ${nums[i]}`));
+  const doneQuick = ids.slice(0, 4).map((id, i) => quickPostback(`✔️ 完成 #${nums[i]} ${entries[i].text}`, { a: "ndone", id }, `完成 ${nums[i]}`));
   return textMsg(head, [
     quickPostback("↩️ 撤銷", { a: "undo", ids }, "撤銷"),
     ...(remindQuick ? [remindQuick] : []),
@@ -853,8 +884,8 @@ async function deleteByIds(ids, ctx) {
     const i = both[0];
     const n = notes.find((x) => x.num === i), t = tracks.find((x) => x.num === i);
     return textMsg(`#${i} 同時有記事和追蹤，要刪哪一個？\n📝 記事：${n.text}\n🩺 追蹤：${title(t)} ${t.my_number} 號`, [
-      quickText(`📝 刪記事 ${n.text}`, `完成 ${i}`),
-      quickText(`🩺 取消追蹤 #${i}`, `取消 ${i}`),
+      quickPostback(`📝 刪記事 ${n.text}`, { a: "ndone", id: n.id }, `完成 ${i}`),
+      quickPostback(`🩺 取消追蹤 #${i}`, { a: "tcancel", id: t.id }, `取消 ${i}`),
     ]);
   }
 
@@ -1020,7 +1051,9 @@ async function onVoice(cmd, ctx) {
   const say = (t) => (ctx.isDirect ? t : null);   // 群組裡失敗不吵大家
   if (!env.GEMINI_API_KEY) return say("🎤 語音需要 Gemini 金鑰（GEMINI_API_KEY）");
   if (cmd.duration > MAX_VOICE_MS) return say("🎤 語音太長了，90 秒內比較好");
-  const over = await aiQuota(ctx);
+  // 先只看還有沒有額度（不扣）：群組裡沒叫「小弟」的語音只是被聽寫、丟掉，不該消耗大家的 AI 次數。
+  // 要不要處理得等聽寫完才知道（語音內容無法事先判斷），所以聽寫本身（一次 Gemini 呼叫）省不掉
+  const over = await aiQuota(ctx, false);
   if (over) return say(over);
   if (ctx.isDirect) await showLoading(env, ctx.chatId);
 
@@ -1040,6 +1073,7 @@ async function onVoice(cmd, ctx) {
   if (ctx.isDirect) next ??= { cmd: "ai", text };
   else if (mode !== "all" && next?.cmd !== "ai" && !next?.called) return null;   // 群組：沒叫小弟就當沒聽到
   if (!next || next.cmd === "audio" || next.cmd === "number") return null;
+  await aiQuota(ctx);                                              // 確定要處理了才扣這一次
   if (next.cmd === "ai") next.skipQuota = true;                    // 聽寫已經算過一次
 
   const out = await runCommand(next, ctx);
@@ -1048,7 +1082,7 @@ async function onVoice(cmd, ctx) {
 }
 
 /** 每日 AI 次數上限，避免誤觸燒錢；超過回傳提示文字 */
-async function aiQuota(ctx) {
+async function aiQuota(ctx, commit = true) {
   const db = ctx.env.DB;
   const limit = ctx.invited ? invitedAiLimit(ctx.env) : parseInt(ctx.env.AI_DAILY_LIMIT ?? "200", 10);
   const day = new Date(ctx.now + 8 * 3600_000).toISOString().slice(0, 10);
@@ -1056,7 +1090,7 @@ async function aiQuota(ctx) {
   const used = parseInt((await db.prepare("SELECT value FROM kv WHERE key = ?").bind(key).first())?.value ?? "0", 10);
   if (used >= limit && ctx.invited) return `🤖 今天的 AI 次數用完了（受邀聊天室每天 ${limit} 次），明天再來吧。記事指令還是可以用`;
   if (used >= limit) return `🤖 今天已經叫我 ${used} 次了，達到上限（AI_DAILY_LIMIT=${limit}），明天再來吧`;
-  await db.prepare("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)").bind(key, String(used + 1), ctx.now).run();
+  if (commit) await db.prepare("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)").bind(key, String(used + 1), ctx.now).run();
   return null;
 }
 
@@ -1156,6 +1190,9 @@ async function aiChat(cmd, ctx) {
             text: `${catOf(category).icon} ${catOf(category).name}：${text}`, due_at: at, note_ids: String(id), created_by: ctx.userId, created_at: ctx.now,
           });
           line += ` ⏰ ${formatWhen(at, ctx.now)}`;
+        } else if (String(a.at ?? "").trim()) {
+          // AI 給了時間但解析不了或已經過了：不能悄悄略過，要讓大家知道沒有設提醒
+          line += at ? `\n⚠️ ${formatWhen(at, ctx.now)} 已經過了，沒有設提醒` : `\n⚠️ 看不懂提醒時間「${String(a.at).slice(0, 20)}」，沒有設提醒`;
         }
         done.push(line);
       } else if (a?.type === "remind" && a.text) {
@@ -1164,11 +1201,15 @@ async function aiChat(cmd, ctx) {
           continue;
         }
         const at = parseTaipeiTime(a.at);
-        if (!at || at <= ctx.now + 30_000) continue;
+        if (!at || at <= ctx.now + 30_000) {
+          done.push(at ? `⚠️ ${formatWhen(at, ctx.now)} 已經過了，沒有設「${String(a.text).slice(0, 30)}」的提醒（請說明天或加上日期）`
+            : `⚠️ 看不懂提醒時間，沒有設「${String(a.text).slice(0, 30)}」的提醒（請說明確的日期時間）`);
+          continue;
+        }
         const text = String(a.text).slice(0, 60);
         const r = await insertNumbered(db, "reminders", ctx.chatId, { text, due_at: at, note_ids: null, created_by: ctx.userId, created_at: ctx.now });
         done.push(`⏰ ${formatWhen(at, ctx.now)}：${text}（提醒 #${r.num}）`);
-        quick.push(quickText(`取消提醒 #${r.num}`, `取消提醒 ${r.num}`));
+        quick.push(quickPostback(`取消提醒 #${r.num}`, { a: "rcancel", id: r.id }, `取消提醒 ${r.num}`));
       }
     } catch (e) {
       console.error("AI action:", e);
@@ -1206,7 +1247,7 @@ async function remind(cmd, ctx) {
   if (n >= MAX_REMINDERS_PER_CHAT) return `❌ 提醒最多 ${MAX_REMINDERS_PER_CHAT} 筆，請先取消一些`;
   const { id, num } = await insertNumbered(db, "reminders", ctx.chatId, { text: cmd.text, due_at: cmd.at, note_ids: null, created_by: ctx.userId, created_at: ctx.now });
   return textMsg(`⏰ 好的，${formatWhen(cmd.at, ctx.now)} 提醒：${cmd.text}`, [
-    quickText("↩️ 取消這個提醒", `取消提醒 ${num}`),
+    quickPostback("↩️ 取消這個提醒", { a: "rcancel", id }, `取消提醒 ${num}`),
     quickDatetime("⏰ 改時間", { a: "rtime", id }, datetimeOpts(ctx.now)),
     quickText("⏰ 提醒列表", "提醒列表"),
   ]);
@@ -1252,7 +1293,7 @@ async function remindReschedule(d, params, ctx) {
   const what = r.note_ids ? (await noteSummary(ctx.env, ctx.chatId, r.note_ids)) ?? r.text : r.text;
   return textMsg(`⏰ 已改成 ${formatWhen(at, ctx.now)} 提醒：${what}\n（原本 ${formatWhen(r.due_at, ctx.now)}）`, [
     quickDatetime("⏰ 再改時間", { a: "rtime", id: r.id }, datetimeOpts(ctx.now)),
-    quickText("↩️ 取消這個提醒", `取消提醒 ${r.num}`),
+    quickPostback("↩️ 取消這個提醒", { a: "rcancel", id: r.id }, `取消提醒 ${r.num}`),
     quickText("⏰ 提醒列表", "提醒列表"),
   ]);
 }
@@ -1275,7 +1316,7 @@ async function noteRemindPicked(d, params, ctx) {
   const text = (await noteSummary(ctx.env, ctx.chatId, live.join(","))) ?? "記事";
   const { id, num } = await insertNumbered(db, "reminders", ctx.chatId, { text, due_at: at, note_ids: live.join(","), created_by: ctx.userId, created_at: ctx.now });
   return textMsg(`⏰ 好的，${formatWhen(at, ctx.now)} 提醒：${text}`, [
-    quickText("↩️ 取消這個提醒", `取消提醒 ${num}`),
+    quickPostback("↩️ 取消這個提醒", { a: "rcancel", id }, `取消提醒 ${num}`),
     quickDatetime("⏰ 改時間", { a: "rtime", id }, datetimeOpts(ctx.now)),
     quickText("📝 看記事", "記事"),
   ]);
@@ -1295,7 +1336,7 @@ async function remindList(ctx) {
   const quick = [];
   results.forEach((r, i) => {
     if (i < 6) quick.push(quickDatetime(`⏰ 改 #${r.num} 時間`, { a: "rtime", id: r.id }, datetimeOpts(ctx.now)));
-    quick.push(quickText(`取消 #${r.num} ${r.text}`, `取消提醒 ${r.num}`));
+    quick.push(quickPostback(`取消 #${r.num} ${r.text}`, { a: "rcancel", id: r.id }, `取消提醒 ${r.num}`));
   });
   return textMsg(lines.join("\n"), quick.slice(0, 13));
 }
@@ -1460,6 +1501,7 @@ export async function tick(env, now, exec) {
     ["DELETE FROM pending_day_photo WHERE expires_at < ?", now],
     ["DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?", now - BULK_TTL],
     ["DELETE FROM kv WHERE key LIKE 'announce:%' AND updated_at < ?", now - ANNOUNCE_TTL],
+    ["DELETE FROM kv WHERE key LIKE 'ev:%' AND updated_at < ?", now - EVENT_TTL],
   ];
   await Promise.allSettled(cleanups.map(async ([sql, arg]) => env.DB.prepare(sql).bind(arg).run()))
     .then((rs) => rs.forEach((r) => r.status === "rejected" && console.error("tick 清理失敗:", r.reason)));

@@ -51,6 +51,10 @@ const RE = {
   cnDate: new RegExp(`^(?:(${N})\\s*月\\s*)?(${N}|\\d{2})\\s*[日號号](?!子)`),
   period: /^(早上|早晨|上午|中午|下午|傍晚|晚上|凌晨|半夜)/,
   hm: /^(\d{1,2})\s*[:：]\s*(\d{2})/,
+  monthEnd: /^(?:(下個?月|這個?月|本月)|月)底/,
+  nextMonthDay: new RegExp(`^下個?月\\s*(${N}|\\d{2})\\s*[日號号](?!子)`),
+  nextYear: new RegExp(`^明年\\s*(?:(\\d{1,2}|[一二三四五六七八九十]{1,3})\\s*月\\s*(\\d{1,2}|[一二三四五六七八九十]{1,3})\\s*[日號号]?|(\\d{1,2})[/\\-.](\\d{1,2}))`),
+  weekend: /^(下個?|這個?|本)?\s*(?:週末|周末)/,
   cnTime: new RegExp(`^(${N})\\s*[點点時](?:\\s*(半|${N}|\\d{2})\\s*分?)?`),
 };
 const PERIOD_DEFAULT = { 早上: 8, 早晨: 8, 上午: 9, 中午: 12, 下午: 15, 傍晚: 18, 晚上: 20, 凌晨: 1, 半夜: 0 };
@@ -90,6 +94,35 @@ export function parseWhen(text, now = Date.now(), defaultHour = 8, defaultMinute
     date = dayStart(now) + add * DAY;
     if (w === "今晚" || w === "明晚") period = "晚上";
     if (w === "明早") period = "早上";
+  } else if ((m = s.match(RE.monthEnd))) {
+    // 月底：當月最後一天（下個月底＝下個月的最後一天）
+    take(m);
+    const off = m[1] && m[1].startsWith("下") ? 1 : 0;
+    date = toEpoch(today.y, today.mo + off + 1, 1) - DAY;
+  } else if ((m = s.match(RE.nextMonthDay))) {
+    const d = num(m[1]);
+    const nm = today.mo === 12 ? [today.y + 1, 1] : [today.y, today.mo + 1];
+    if (!d || d > 31) return null;
+    const ms = toEpoch(nm[0], nm[1], d);
+    if (local(ms).d !== d) return null;
+    take(m);
+    date = ms;
+  } else if ((m = s.match(RE.nextYear))) {
+    const mo = m[3] ? parseInt(m[3], 10) : num(m[1]);
+    const d = m[4] ? parseInt(m[4], 10) : num(m[2]);
+    if (!mo || !d || mo > 12 || d > 31) return null;
+    const ms = toEpoch(today.y + 1, mo, d);
+    if (local(ms).d !== d) return null;
+    take(m);
+    date = ms;
+  } else if ((m = s.match(RE.weekend))) {
+    // 週末：這個（或下個）週六；今天已經是週六／週日就算今天
+    take(m);
+    const mon = (d) => (d + 6) % 7;
+    const base = dayStart(now) - mon(today.dow) * DAY;
+    const weeks = m[1] && m[1].startsWith("下") ? 1 : 0;
+    date = base + (weeks * 7 + 5) * DAY;
+    if (!weeks && today.dow === 0) date = dayStart(now);
   } else if ((m = s.match(RE.week))) {
     take(m);
     const target = m[2] === "天" ? 0 : WEEK.indexOf(m[2]);
