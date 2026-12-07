@@ -133,7 +133,9 @@ const COMMAND_HEADS = new Set(["追蹤", "追踪", "track", "新增", "燈號", 
   "完成", "勾", "done", "刪除", "刪掉", "刪", "移除", "delete", "del", "改", "修改", "編輯", "更改", "附圖", "加圖", "看圖", "圖", "備註", "註記",
   "診斷", "debug", "說明", "help", "指令", "用法", "選單", "menu", "功能", "主選單", "目錄", "記", "記一下", "note", "記事", "筆記", "notes",
   "提醒", "歷史", "歷史紀錄", "紀錄", "記錄", "授權列表", "移除授權", "照片", "相片", "收據", "單據", "花費", "花", "幣別", "存照片", "看照片",
-  "加入", "邀請碼", "小弟", "辦事小弟", "小幫手", "ai", "買", "帶", "做", "出國", "其他"]);
+  "做完", "完成了", "好了", "加入", "邀請碼", "小弟", "辦事小弟", "小幫手", "ai", "買", "帶", "做", "出國", "其他"]);
+// 在聊價錢／特價，不是在記帳
+const PRICE_TALK = /特價|優惠|折扣|促銷|打折|降價|漲價|好貴|太貴|便宜|比價|比較|\bsale\b|special|\boff\b|\bdeal\b/i;
 const NOTE_TONE = /^(?:買|帶|記得|別忘|不要忘|要記得|幫|順便|第|#)/;
 
 const cleanTitle = (s) => s.replace(/\s+/g, " ").trim().slice(0, 40);
@@ -252,7 +254,7 @@ function parseBare(text, now) {
   const titleTokens = tokens.slice(0, -1);
   const title = titleTokens.join(" ");
   const head = titleTokens[0].replace(/[#\d,、]+$/, "").toLowerCase();
-  if (COMMAND_HEADS.has(head) || NOTE_TONE.test(title) || EN_CHAT.test(titleTokens[0]) || UNIT_END.test(title)) return null;
+  if (COMMAND_HEADS.has(head) || PRICE_TALK.test(title) || NOTE_TONE.test(title) || EN_CHAT.test(titleTokens[0]) || UNIT_END.test(title)) return null;
   if (/\d/.test(title.replace(/#\S+/g, "")) || /[,，、；;。！!]/.test(title)) return null;
   if (!titleOk(title) || (parseWhen(title, now) && !day)) return null;
   const t = titleAndCategory(title);
@@ -273,6 +275,10 @@ export function parseExpense(raw, now = Date.now(), bare = true) {
     const after = takeDay(rest.slice(verb[0].length).trim(), now);
     const spend = parseSpendBody(after.rest);
     if (spend?.hint) return { cmd: "usage", reason: EXPENSE_FORMAT_HINT };
+    // 「花費 2026」「記帳 1」：只有數字、沒有名稱和 $／元，多半是想查詢（或打錯），不要直接記一筆
+    if (spend && /^(?:記帳|花費)$/.test(verb[0].replace(/^(?:剛剛|剛才|剛)\s*/, "")) && /^[\d,.]+$/.test(after.rest.trim())) {
+      return { cmd: "usage", reason: "要記花費請寫上名稱：花費 85 午餐（只想查的話：花費 本月）" };
+    }
     if (spend) return { cmd: "expAdd", ...spend, day: after.day ?? day };
     return null;
   }
@@ -386,18 +392,26 @@ export function parseLedger(raw, now = Date.now()) {
   if (m) {
     const id = parseInt(m[1], 10);
     const usage = { cmd: "usage", reason: `格式：改花費 ${id} 90（金額）／ 改花費 ${id} 539台幣（金額＋幣別）／ 改花費 ${id} 午餐（名稱）／ 改花費 ${id} 12/5（日期）／ 改花費 ${id} #小孩（分類），可以一起寫` };
-    let day = null;
+    let day = null, currency, forcedCat = null, label = null;
     const body = m[2].split(/\s+/).filter((tok) => {
-      const d = !day && tok ? parseDay(tok, now) : null;
+      if (!tok) return false;
+      // 「日期 12/5」「分類 交通」「幣別 AUD」：標籤字本身不是名稱
+      if (/^(?:日期|分類|類別|名稱|標題|金額|幣別)$/.test(tok)) { label = tok; return false; }
+      const prev = label; label = null;
+      if (prev === "分類" || prev === "類別") { const k = catKey(tok.replace(/^#/, "")); if (k) { forcedCat = k; return false; } }
+      const cur = prev === "幣別" || new RegExp(`^(?:${CODE_ALT})$`, "i").test(tok) || CURRENCY_NAMES[tok] ? (codeOf(tok) ?? parseCurrency(tok)) : null;
+      if (cur) { currency = cur; return false; }
+      const d = !day ? parseDay(tok, now) : null;
       if (d) day = d;
       return !d;
     }).join(" ");
     const a = body ? extractAmount(body) : null;
     if (a === AMBIGUOUS) return usage;
     const t = titleAndCategory(tidy(a ? a.rest : body));
-    if (!a && !t.title && !t.forced && !day) return usage;
-    return { cmd: "expEdit", id, cents: a?.cents ?? null, currency: a?.currency ?? undefined, day,
-      title: t.title || null, category: t.forced ?? (t.title ? t.category : null) };
+    if (!a && !t.title && !t.forced && !day && !forcedCat && currency === undefined) return usage;
+    // 改名稱時：猜得出分類才換，猜成「其他」就保留原本的分類（以前會把原本的分類洗成其他）
+    return { cmd: "expEdit", id, cents: a?.cents ?? null, currency: a?.currency ?? currency, day,
+      title: t.title || null, category: t.forced ?? forcedCat ?? (t.title && t.category !== "other" ? t.category : null) };
   }
 
   // 照片：刪除 / 備註 / 存 / 看

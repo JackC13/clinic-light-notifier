@@ -203,13 +203,26 @@ export function parseCommand(raw, now = Date.now()) {
 // ── 提醒：「提醒 明天 8點 帶傘」「明天晚上提醒我繳費」「30分鐘後提醒 關火」 ──
 const REMIND_HEAD = /^提醒(?:我|我們|大家|一下)?\s*/;
 
+// 重複提醒還不支援：要明說，不能沉默或只記成一次
+const RECUR = /每(?:天|日|週|周|星期|禮拜|個月|月|年|隔)|天天|每逢/;
+// 句子裡有日期／時間的說法（但前面沒解析成功）：不能降級成普通記事
+const DATEISH = /昨天|昨日|前天|月底|下個?月|明年|去年|週末|周末|[週周]|星期|禮拜|後天|明天|今天|今晚|明早|明晚|早上|上午|中午|下午|晚上|傍晚|凌晨|半夜|\d\s*[:：點点時]|[一二兩三四五六七八九十]\s*[點点時]|\d{1,2}\s*[/.-]\s*\d{1,2}|\d+\s*(?:號|号|日)|[分鐘小時天]\s*後/;
+const PAST_WORD = /^(昨天|昨日|前天|大前天)/;
+
 function parseRemind(text, now) {
   let s = text;
   const explicit = REMIND_HEAD.test(s);
+  if (/提醒/.test(text) && RECUR.test(text) && !QUESTION.test(text)) {
+    return { cmd: "usage", reason: "還不支援每天、每週這種重複提醒。\n請一次設一個：提醒 明天 8點 吃藥（時間到會推播一次）" };
+  }
   if (explicit) s = s.replace(REMIND_HEAD, "");
   const w = parseWhen(s, now);
   if (!w) {
     if (!explicit || !s) return null;
+    if (PAST_WORD.test(s)) return { cmd: "usage", reason: `「${s.match(PAST_WORD)[1]}」已經過了，沒有設提醒。請寫今天以後的日期，例：提醒 明天 8點 ${s.replace(PAST_WORD, "").trim() || "帶傘"}` };
+    if (DATEISH.test(s) && !QUESTION.test(s)) {
+      return { cmd: "usage", reason: "看不懂提醒的日期或時間，沒有設提醒。\n日期、時間請寫在最前面，例：提醒 明天 8點 帶傘／提醒 12/31 繳費／提醒 月底 繳房租" };
+    }
     // 「提醒 5」：只有數字不是要記的事，多半是想看／取消提醒
     if (/^[\d\s#,、，]+$/.test(s)) return { cmd: "usage", reason: "要提醒什麼呢？例：提醒 明天 8點 帶傘（看提醒：提醒列表；取消：取消提醒 3）" };
     // 「提醒大家記得帶口罩」沒有時間 → 當一般記事
@@ -269,6 +282,8 @@ const MID_REMIND = new RegExp(`^(?:(出國)\\s*)?([^\\s，,、；;][^，,、；;
 // 「學校要帶…」「明天得買…」：句首的場合
 const CONTEXT = /^([^\s]{1,6}?)\s*(?:要|需要|(?<![記曉懂覺])得)\s*(?=帶|買)/;
 const PRONOUN = /我|你|他|她|大家/;
+// 「誰要買」「老師說要帶」「這個要買」：場合是空的，不是真的場合
+const EMPTY_SUBJECT = /^(?:誰|什麼|甚麼|這個|那個|這|那|有人|.*說|.*講)$/;
 // 「濕紙巾去學校」「健保卡到醫院」：句尾的地點
 const PLACE = /^(.+?)\s*(?:去|到)\s*(\S{1,8})$/;
 // 「月餅跟餅乾」
@@ -334,9 +349,12 @@ export function parseNaturalNote(raw) {
       const st = c ? null : seg.match(STORE);
       if (c) {
         if (PRONOUN.test(c[1])) return null;   // 「我要買午餐」是在聊天
+        if (EMPTY_SUBJECT.test(c[1]) && !reminded) return null;   // 「誰要買」「老師說要帶」：沒有說到東西
         sure = true;
         tags.push(c[1]);
         seg = seg.slice(c[0].length);
+      } else if (st && /^(?:去|到|在|上|來|回)$/.test(st[1]) && !sure) {
+        return null;                         // 「去買菜」只是說自己要去，沒有店名也沒有要記的東西
       } else if (st && !NOT_STORE.test(st[1]) && !EN_PRONOUN.test(st[1]) && !/^(?:帶|買)/.test(seg)) {
         tags.push(st[1]);
         seg = seg.slice(st[0].length);
@@ -380,6 +398,8 @@ export function parseNaturalNote(raw) {
       // 括號裡的補充說明、「新的」不算在判斷內：「新的Elomet（異膚的類固醇藥膏）」
       const core = item.replace(PAREN, "").replace(QTY, "").replace(/^(?:新的|新|舊的|備用的?)/, "");
       if (!core) return null;
+      // 只剩動詞或空殼詞（「買」「帶」「這個」「東西」）：沒有說要記什麼
+      if (/^(?:買|帶)$/.test(core) || (VAGUE.test(core) && !reminded)) return null;
       if (category !== "todo" && PEOPLE.test(core)) return null;
       if (!sure && (wordLength(core) > 14 || CHATTY.test(core))) return null;
       const t = (prefix + (tags.length ? `${item}（${tags.join("、")}）` : item)).slice(0, 30);
@@ -560,7 +580,7 @@ export const HELP = [
   "▶ 花費 說明　（完整用法）",
   "",
   "⏰ 提醒",
-  "▶ 提醒 明天 8點 帶傘　/　提醒 10/8 繳費",
+  "▶ 提醒 明天 8點 帶傘　/　提醒 月底 繳房租　/　提醒 週末 洗車",
   "▶ 30分鐘後提醒 關火　/　週五晚上提醒我倒垃圾",
   "▶ 明天帶月餅　（記事＋當天早上 8 點提醒）",
   "▶ 提醒列表　/　取消提醒 3",

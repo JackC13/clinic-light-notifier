@@ -571,12 +571,12 @@ test("numbers: 兩個聊天室各自從 #1 開始（記事、花費、提醒、�
   assert.match(e.text, /已記 #1 咖啡/);
   assert.match((await say(t, env, "花費", { chat: GUEST })).text, /#1 .*咖啡/);
   assert.match((await say(t, env, "記 買 麵", { chat: GUEST })).text, /#1 麵/);
-  assert.ok((await say(t, env, "提醒 明天 9點 倒垃圾", { chat: GUEST })).msgs[0].quickReply.items.some((i) => i.action.text === "取消提醒 1"));
+  assert.ok((await say(t, env, "提醒 明天 9點 倒垃圾", { chat: GUEST })).msgs[0].quickReply.items.some((i) => i.action.displayText === "取消提醒 1"));
   assert.match((await say(t, env, "提醒列表", { chat: GUEST })).text, /#1 /);
   await track(env, GUEST, "李醫師");
   const list = await say(t, env, "列表", { chat: GUEST });
   assert.match(list.text, /#1 李醫師/);
-  assert.ok(list.msgs[0].quickReply.items.some((i) => i.action.text === "取消 1"));
+  assert.ok(list.msgs[0].quickReply.items.some((i) => i.action.displayText === "取消 1"));
   // 內部 id 是全域的，跟顯示編號不同
   assert.ok(rows(env, "SELECT id FROM expenses WHERE chat_id = ?", GUEST)[0].id > 1);
 });
@@ -635,7 +635,7 @@ test("numbers: 記事和追蹤編號各自獨立；同號時照樣問你刪哪�
   await track(env, FAMILY, "李醫師");            // 追蹤 #2
   const ask = await say(t, env, "刪除 1");
   assert.match(ask.text, /#1 同時有記事和追蹤/);
-  assert.deepEqual(ask.msgs[0].quickReply.items.map((i) => i.action.text), ["完成 1", "取消 1"]);
+  assert.deepEqual(ask.msgs[0].quickReply.items.map((i) => i.action.displayText), ["完成 1", "取消 1"]);
   assert.equal(rows(env, "SELECT * FROM notes").length, 1);
   assert.match((await say(t, env, "取消 1")).text, /已取消 #1 王小明/);
   assert.match((await say(t, env, "刪除 2")).text, /已取消追蹤：#2 李醫師/);
