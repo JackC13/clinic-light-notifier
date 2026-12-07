@@ -302,6 +302,30 @@ npx wrangler secret put INVITE_CODE
 npm run deploy
 ```
 
+## 📮 回報問題給管理者
+
+兩種來源，都會存進 D1 的 `reports`（保留 90 天），並用下面兩種方式通知管理者（兩個都是選用，沒設就跳過）。
+
+- **手動**：任何已授權的聊天室（家人或受邀）輸入 `回報 提醒沒有響`，機器人回「👍 已轉給 Jack，謝謝！」。每個聊天室每天最多 5 則（台北時間）；不會送去 AI。
+- **自動**：推播失敗（放棄重試／429 額度用完）、回覆失敗、AI／語音／口語記事（Gemini 或 Claude）失敗、webhook 或排程的例外、臺大燈號連續讀不到。**同一種錯誤（種類＋訊息）每小時最多報一次**。
+- **管理指令** `回報列表`：最近 10 則（只有 `ALLOWED_CHAT_IDS` 的家人聊天室能用）。
+
+每則回報包含：種類、內容、遮蔽過的聊天室 ID（只留頭尾）、回報人顯示名稱、聊天室最近 5 筆紀錄（來自「歷史」）、部署版本、時間。錯誤訊息裡的網址、金鑰會先遮掉。
+
+| Secret | 說明 |
+|---|---|
+| `ADMIN_USER_ID` | 管理者自己的 LINE userId（`U` 開頭）。設了就會**推播到你的一對一聊天**（會用掉每月推播額度，所以有去重）。**絕不會推到家人群組** |
+| `ORCA_REPORT_WEBHOOK` | 一個網址。設了就會 `POST` JSON：`{kind, message, chat, sender, recent, version, time}`，逾時 5 秒，失敗只寫日誌（不含網址），不影響回覆 |
+
+```bash
+npm run db:migrate                         # 0015：reports 資料表（部署前先跑）
+npx wrangler secret put ADMIN_USER_ID
+npx wrangler secret put ORCA_REPORT_WEBHOOK
+npm run deploy
+```
+
+> 自己的 userId：一對一傳訊息給機器人、到 LINE Developers 的 Webhook 事件看 `source.userId`，或在 Basic settings 最下面的「Your user ID」。
+
 ## 運作方式
 
 臺大的查詢頁 `ClinicCurrentLightNo` 內含驗證 token，`POST /WebReg/WebReg/DeptLightTable`

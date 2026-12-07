@@ -7,6 +7,10 @@ compatibility_date = "2025-09-01"
 enabled = true
 
 # 每分鐘檢查一次到期的追蹤
+# 回報裡附上目前部署的版本
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
 [triggers]
 crons = ["* * * * *"]
 

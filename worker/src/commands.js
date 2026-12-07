@@ -87,6 +87,12 @@ export function parseCommand(raw, now = Date.now()) {
 
   if (["列表", "清單", "list"].includes(key) && tokens.length === 0) return { cmd: "list" };
 
+  // ── 回報問題給管理者（不送 AI）──
+  if (/^回報\s*列表$/.test(text)) return { cmd: "reportList" };
+  const rp = text.match(/^回報\s+([\s\S]+)$/);
+  if (rp) return { cmd: "report", text: rp[1].trim() };
+  if (text === "回報") return { cmd: "usage", reason: "要回報什麼問題？例：回報 提醒沒有響" };
+
   // ── 授權管理（只有 ALLOWED_CHAT_IDS 的聊天室能用） ──
   if (text === "授權列表") return { cmd: "authList" };
   const ar = text.match(/^移除授權\s*#?(\d+)$/);
@@ -565,6 +571,9 @@ export const HELP = [
   "▶ 先傳照片，再說「小弟 幫我看這張」（或引用照片回覆）",
   "  通知單、藥袋、帳單會幫你整理，要的話直接記下來",
   "▶ 傳語音「小弟 明天要帶水壺」也聽得懂",
+  "",
+  "📮 有問題或建議",
+  "▶ 回報 提醒沒有響　（直接轉給 Jack，每天最多 5 則）",
   "",
   "剩 10、5、2 號與到號時通知，到號後自動移除。",
 ].join("\n");
