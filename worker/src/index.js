@@ -10,7 +10,7 @@ import {
 } from "./ntuh.js";
 import { loadConfig, onReading, onFailure, onDetail, isExpired, title, keepIfWaiting, CHECKIN_NOTE } from "./monitor.js";
 import { formatWhen } from "./when.js";
-import { logHistory, historyReply, recentHistoryText } from "./history.js";
+import { logHistory, memberName, historyReply, recentHistoryText } from "./history.js";
 import {
   familyChats, isInvited, invitedPush, invitedAiLimit, parseInvite, isRightCode, tryJoin,
   authList, authRemove, mutedChats, PUSH_OFF,
@@ -19,6 +19,7 @@ import {
   expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
   dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos,
 } from "./ledger.js";
+import { userReport, reportList, reportError, cleanupReports } from "./report.js";
 import { insertNumbered, refWhere } from "./seq.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
@@ -46,18 +47,22 @@ export default {
       return new Response("Bad JSON", { status: 400 });
     }
     // 先回 200 給 LINE，指令在背景處理
-    ctx.waitUntil(Promise.allSettled(events.map((e) => handleEvent(e, env, url.origin))));
+    ctx.waitUntil(Promise.allSettled(events.map((e) => handleEvent(e, env, url.origin, ctx)
+      .catch((err) => { console.error("webhook 處理失敗:", err); return reportError({ env, exec: ctx }, "webhook", err); }))));
     return new Response("OK");
   },
 
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(tick(env, Date.now()));
+    ctx.waitUntil(tick(env, Date.now(), ctx).catch((err) => {
+      console.error("tick 失敗:", err);
+      return reportError({ env, exec: ctx }, "tick", err);
+    }));
   },
 };
 
 // ───────────────────────── 事件 ─────────────────────────
 
-async function handleEvent(event, env, origin) {
+async function handleEvent(event, env, origin, exec) {
   const src = event.source ?? {};
   const chatId = src.groupId ?? src.roomId ?? src.userId;
   if (!chatId || !event.replyToken) return;
@@ -115,18 +120,19 @@ async function handleEvent(event, env, origin) {
   if (code && isRightCode(env, code)) return reply(env, event.replyToken, "✅ 這個聊天室已經可以使用了，輸入「說明」看用法");
   if (!cmd) return;
 
-  const ctx = { env, origin, chatId, userId: src.userId ?? "", isDirect: src.type === "user", now: Date.now(), tables: new Map(),
+  const ctx = { env, origin, chatId, userId: src.userId ?? "", isDirect: src.type === "user", now: Date.now(), tables: new Map(), exec,
     invited, canPush: !invited || invitedPush(env) };
   let out;
   try {
     out = await runCommand(cmd, ctx);
   } catch (e) {
     console.error("指令處理失敗:", cmd.cmd, e);
+    await reportError(ctx, "command", `${cmd.cmd}: ${e?.name}: ${e?.message}`);
     out = `❌ 發生錯誤：${e.message}`;
   }
   const notice = await takeQuotaNotice(env, chatId);
   if (notice) out = [...(Array.isArray(out) ? out : out ? [out] : []), notice].slice(-5);
-  if (out) await reply(env, event.replyToken, out);
+  if (out && !(await reply(env, event.replyToken, out))) await reportError(ctx, "reply", "LINE reply 回覆失敗");
 }
 
 // ── 推播額度用完的提醒：push 回 429 就記旗標，下一次回覆（免費）時告知一次 ──
@@ -158,6 +164,8 @@ async function runCommand(cmd, ctx) {
   if (!ctx.canPush && needsPush(cmd)) return PUSH_OFF;
   if (ctx.invited && (cmd.cmd === "authList" || cmd.cmd === "authRemove")) return "🔒 這個指令只有管理者的聊天室可以用";
   switch (cmd.cmd) {
+    case "report": return userReport(ctx, cmd.text, await memberName(ctx.env, ctx.chatId, ctx.userId));
+    case "reportList": return ctx.invited ? "🔒 這個指令只有管理者的聊天室可以用" : reportList(ctx);
     case "authList": return authList(ctx);
     case "authRemove": return authRemove(cmd.id, ctx);
     case "help": return textMsg(ctx.canPush ? HELP : `${PUSH_OFF}\n\n${HELP}`, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明"), quickText("💰 花費說明", "花費 說明")]);
@@ -928,6 +936,7 @@ async function capture(cmd, ctx) {
     }
   } catch (e) {
     console.error("口語記事（capture/Gemini）失敗:", e);
+    await reportError(ctx, "capture", e);
   }
   if (!found) return fallback();
   return noteAdd({ cmd: "noteAdd", ...found, natural: true, viaAi: true }, ctx);
@@ -964,6 +973,7 @@ async function onVoice(cmd, ctx) {
     text = await transcribe(env, toBase64(a.body), "audio/m4a");
   } catch (e) {
     console.error("語音聽寫（Gemini）失敗:", e);
+    await reportError(ctx, "voice", e);
     return say(`🎤 聽寫失敗：${e.message}`);
   }
   text = text.replace(/[。．.]+$/, "").trim();
@@ -1066,6 +1076,7 @@ async function aiChat(cmd, ctx) {
     out = parseAiOutput(await chat(env, system, messages, images));
   } catch (e) {
     console.error("小弟（AI/Gemini）失敗:", e);
+    await reportError(ctx, "ai", e);
     return `🤖 AI 暫時無法回應：${e.name === "TimeoutError" ? "等太久了，請再試一次" : e.message}`;
   }
 
@@ -1202,7 +1213,7 @@ async function dueReminders(env, now) {
 }
 
 /** 推播成功：刪掉這些提醒；失敗：一分鐘後重試，試滿 REMINDER_MAX_TRIES 次就放棄 */
-async function settleReminders(env, reminders, ok, now) {
+async function settleReminders(env, reminders, ok, now, exec) {
   if (!reminders.length) return;
   const db = env.DB;
   const ids = reminders.map((r) => r.id);
@@ -1218,6 +1229,7 @@ async function settleReminders(env, reminders, ok, now) {
     const tries = parseInt((await db.prepare("SELECT value FROM kv WHERE key = ?").bind(key).first())?.value ?? "0", 10) + 1;
     if (tries >= REMINDER_MAX_TRIES) {
       console.error(`提醒 #${r.num ?? r.id}（${r.chat_id}）推播失敗 ${tries} 次，放棄：${r.text}`);
+      await reportError({ env, now, exec, chatId: r.chat_id }, "push", `提醒推播失敗 ${tries} 次，放棄`);
       await db.prepare("DELETE FROM reminders WHERE id = ?").bind(r.id).run();
       await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run();
     } else {
@@ -1312,7 +1324,7 @@ async function setLabel(cmd, ctx) {
 
 // ───────────────────────── 排程 ─────────────────────────
 
-export async function tick(env, now) {
+export async function tick(env, now, exec) {
   const cfg = loadConfig(env);
   // 清理失敗不能害到這一分鐘的追蹤和提醒
   const cleanups = [
@@ -1330,6 +1342,7 @@ export async function tick(env, now) {
       env.DB.prepare("DELETE FROM last_media WHERE created_at < ?").bind(now - 86400_000),
     ]).catch((e) => console.error("cleanup:", e));
     await cleanupPhotos(env, now).catch((e) => console.error("photo cleanup:", e));
+    await cleanupReports(env, now).catch((e) => console.error("reports cleanup:", e));
   }
 
   // 每個聊天室這一分鐘要推的東西：訊息、到期提醒（推成功才刪）、追蹤的狀態寫入（推成功才寫）
@@ -1359,13 +1372,17 @@ export async function tick(env, now) {
   }
 
   // 同院區同時段只抓一次列表
-  const ctx = { env, now, tables: new Map() };
+  const ctx = { env, now, tables: new Map(), exec };
   const settled = await Promise.allSettled(results.map((row) => checkOne(row, cfg, ctx)));
 
   // 同一個群組在同一分鐘的通知合併成一則推播，節省額度
   for (const [i, s] of settled.entries()) {
     const row = results[i];
-    if (s.status === "rejected") { console.error(`tracking #${row.id}:`, s.reason); continue; }
+    if (s.status === "rejected") {
+      console.error(`tracking #${row.id}:`, s.reason);
+      await reportError({ env, now, exec, chatId: row.chat_id }, "tick", s.reason);
+      continue;
+    }
     const { messages, commit } = s.value;
     if (!messages.length) {
       await commit().catch((e) => console.error(`tracking #${row.id} 寫入失敗:`, e));
@@ -1399,12 +1416,16 @@ export async function tick(env, now) {
     const res = muted.has(chat) ? { ok: true, status: 200 } : await push(env, chat, c.msgs);
     if (!res.ok) {
       console.error(`推播失敗 ${chat} (HTTP ${res.status})：${c.reminders.length} 則提醒、${c.commits.length} 筆追蹤通知，稍後重試`);
+      if (res.status === 429) await reportError({ env, now, exec, chatId: chat }, "push", "LINE 推播 429：本月額度用完");
       if (res.status === 429) await flagQuotaExhausted(env, chat, now).catch((e) => console.error("額度旗標寫入失敗:", e));
     }
-    await settleReminders(env, c.reminders, res.ok, now).catch((e) => console.error("提醒結算失敗:", e));
+    await settleReminders(env, c.reminders, res.ok, now, exec).catch((e) => console.error("提醒結算失敗:", e));
     for (const { row, commit, stale } of c.commits) {
       if (!res.ok && !stale) continue;   // 沒推出去就不更新狀態，下一分鐘再算一次再推
-      if (!res.ok) console.error(`追蹤 #${row.id} 通知一直送不出去，放棄`);
+      if (!res.ok) {
+        console.error(`追蹤 #${row.id} 通知一直送不出去，放棄`);
+        await reportError({ env, now, exec, chatId: chat }, "push", `追蹤通知推播失敗（HTTP ${res.status}），放棄`);
+      }
       await commit().catch((e) => console.error(`tracking #${row.id} 寫入失敗:`, e));
     }
   }));
@@ -1465,6 +1486,11 @@ async function checkOne(row, cfg, ctx) {
     result = c ? await evaluate(row, c, cfg, ctx) : onFailure(row, cfg, ctx.now, "列表中找不到這一診");
   } catch (e) {
     result = onFailure(row, cfg, ctx.now, e.message);
+  }
+
+  if (result.update?.fail_alerted === 1 && !row.fail_alerted) {
+    await reportError({ env: ctx.env, now: ctx.now, exec: ctx.exec, chatId: row.chat_id }, "ntuh",
+      `臺大燈號連續 ${result.update.fail_count} 次讀不到（${result.messages[0]?.match(/（(.*?)）/)?.[1] ?? "未知原因"}）`);
   }
 
   const commit = async () => {
