@@ -154,3 +154,15 @@ export function imageMsg(url, previewUrl = url) {
 /** 快速回覆：開相機 / 相簿 */
 export const quickCamera = () => ({ type: "action", action: { type: "camera", label: "📷 拍照" } });
 export const quickCameraRoll = () => ({ type: "action", action: { type: "cameraRoll", label: "🖼 相簿" } });
+
+/**
+ * 快速回覆：LINE 內建日期時間選擇器。選好後送出 postback（data 照樣帶，params.date / time / datetime 是選的值）。
+ * mode: "date" | "time" | "datetime"；initial / min / max 為沒有時區的字串（例 2026-12-08T08:00）
+ */
+export function quickDatetime(label, data, { mode = "datetime", initial, min, max } = {}) {
+  const action = { type: "datetimepicker", label: label.slice(0, 20), data: JSON.stringify(data), mode };
+  if (initial) action.initial = initial;
+  if (min) action.min = min;
+  if (max) action.max = max;
+  return { type: "action", action };
+}
