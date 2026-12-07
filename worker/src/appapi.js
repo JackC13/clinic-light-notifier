@@ -5,14 +5,15 @@
 
 import { authenticate } from "./appauth.js";
 import { NOTE_CATEGORIES } from "./commands.js";
-import { MAX_NOTES_PER_CHAT, catOf, noteLabel, noteHist, deleteImages } from "./notes.js";
+import { MAX_NOTES_PER_CHAT, noteLabel, noteHist, NOTE_UNDO_MS, noteUndoKey } from "./notes.js";
+import { dayIn, toWall, zoneName, zoneNote } from "./tz.js";
 import { insertNumbered } from "./seq.js";
 import { logHistory, memberName } from "./history.js";
 import {
   addExpense, expDelete, expEdit, monthTotal, totalsText, insertPhotoRow, removePhoto, findPhoto, countDayPhotos,
   invitedPhotoLimit, invitedPhotosLeft,
 } from "./ledger.js";
-import { EXPENSE_CATEGORIES, MAX_CENTS, MAX_PHOTOS_PER_DAY, categorize, expCat, fmtMoney, taipeiDay, addDays } from "./expenses.js";
+import { EXPENSE_CATEGORIES, MAX_CENTS, MAX_PHOTOS_PER_DAY, categorize, expCat, fmtMoney, addDays } from "./expenses.js";
 import { getChatName } from "./line.js";
 import { reportError } from "./report.js";
 
@@ -65,8 +66,8 @@ export function parseCents(v) {
   return cents;
 }
 
-function parseDate(v, now) {
-  const today = taipeiDay(now);
+function parseDate(v, { now, tz }) {
+  const today = dayIn(now, tz);
   if (v == null || v === "") return today;
   const s = String(v);
   const t = Date.parse(`${s}T00:00:00Z`);
@@ -93,7 +94,8 @@ async function me(ctx) {
     ...codes.map((code) => ({ code, label: CURRENCY_LABEL[code] ?? code })),
   ];
   return {
-    name, chatName, today: taipeiDay(ctx.now), now: ctx.now,
+    name, chatName, today: dayIn(ctx.now, ctx.tz), now: ctx.now,
+    timezone: ctx.tz, zone: zoneNote(ctx.tz) ? `${zoneName(ctx.tz)}時間` : "",
     defaultCurrency: home ?? "",
     currencies,
     noteCategories: NOTE_CATEGORIES,
@@ -104,6 +106,11 @@ async function me(ctx) {
   };
 }
 
+const noteView = (ctx, n, dueAt = null) => ({
+  id: n.id, num: n.num, category: n.category, text: n.text, hasImage: Boolean(n.image_key),
+  dueAt, dueWall: dueAt === null ? null : toWall(dueAt, ctx.tz),     // dueWall：畫面直接用 getUTC* 顯示當地時間
+});
+
 async function listNotes(ctx) {
   const db = ctx.env.DB;
   const [{ results: rows }, { results: rems }] = await Promise.all([
@@ -113,37 +120,75 @@ async function listNotes(ctx) {
   const due = new Map();
   for (const r of rems) for (const id of r.note_ids.split(",")) if (!due.has(+id) || due.get(+id) > r.due_at) due.set(+id, r.due_at);
   return {
-    notes: rows.map((n) => ({ num: n.num, category: n.category, text: n.text, hasImage: Boolean(n.image_key), dueAt: due.get(n.id) ?? null })),
+    notes: rows.map((n) => noteView(ctx, n, due.get(n.id) ?? null)),
   };
 }
 
-const findNote = (ctx, num) =>
-  ctx.env.DB.prepare("SELECT * FROM notes WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
+// 小程式一律用內部 id 指定資料：編號會重用，舊畫面不能因此動到別筆
+const findNote = (ctx, id) =>
+  ctx.env.DB.prepare("SELECT * FROM notes WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
 
-/** 新增（restore＝復原剛完成的那筆，歷史記成「撤銷」） */
-async function addNote(ctx, body, restore = false) {
+async function addNote(ctx, body) {
   const category = categoryKey(body.category ?? "other");
   const text = cleanText(body.text, MAX_NOTE_LEN) || bad("請輸入內容");
   const db = ctx.env.DB;
   const count = (await db.prepare("SELECT COUNT(*) AS n FROM notes WHERE chat_id = ?").bind(ctx.chatId).first()).n;
   if (count + 1 > MAX_NOTES_PER_CHAT) bad(`記事最多 ${MAX_NOTES_PER_CHAT} 筆，請先完成一些`);
   const { id, num } = await insertNumbered(db, "notes", ctx.chatId, { category, text, created_at: ctx.now });
-  await logHistory(ctx, noteHist(restore ? "undo" : "add", [{ id, category, text }]));
-  return { note: { num, category, text, hasImage: false, dueAt: null } };
+  await logHistory(ctx, noteHist("add", [{ id, category, text }]));
+  return { note: noteView(ctx, { id, num, category, text }) };
 }
 
-/** 完成＝跟聊天室的「完成 3」一樣，把記事刪掉（附圖一起刪），歷史記「完成」 */
-async function doneNote(ctx, num) {
-  const note = await findNote(ctx, num);
+/**
+ * 完成＝跟聊天室的「完成 3」一樣把記事刪掉、歷史記「完成」；
+ * 但整筆（含提醒）先存 10 分鐘讓「復原」用，附圖等過期後才由排程刪掉
+ */
+async function doneNote(ctx, id) {
+  const db = ctx.env.DB;
+  const note = await findNote(ctx, id);
   if (!note) return null;
-  await deleteImages(ctx.env, [note]);
-  await ctx.env.DB.prepare("DELETE FROM notes WHERE id = ? AND chat_id = ?").bind(note.id, ctx.chatId).run();
+  const { results: reminders } = await db.prepare("SELECT * FROM reminders WHERE chat_id = ? AND (',' || note_ids || ',') LIKE ?")
+    .bind(ctx.chatId, `%,${note.id},%`).all();
+  await db.prepare("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)")
+    .bind(noteUndoKey(ctx.chatId, note.id), JSON.stringify({ note, reminders }), ctx.now).run();
+  await db.prepare("DELETE FROM notes WHERE id = ? AND chat_id = ?").bind(note.id, ctx.chatId).run();
   await logHistory(ctx, noteHist("done", [note]));
-  return { ok: true, note: { category: note.category, text: note.text } };
+  return { ok: true, note: { id: note.id, category: note.category, text: note.text } };
 }
 
-async function editNote(ctx, num, body) {
-  const note = await findNote(ctx, num);
+/** 照原本的 id 寫回去（AUTOINCREMENT 不會把舊 id 給別人）；編號被別筆用掉就給新編號 */
+async function reinsert(db, table, row) {
+  const put = (r) => db.prepare(`INSERT INTO ${table} (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`)
+    .bind(...Object.values(r)).run();
+  try {
+    await put(row);
+  } catch (e) {
+    if (!/UNIQUE/i.test(String(e.message))) throw e;
+    const max = (await db.prepare(`SELECT COALESCE(MAX(num), 0) AS n FROM ${table} WHERE chat_id = ?`).bind(row.chat_id).first()).n;
+    await put({ ...row, num: max + 1 });
+  }
+}
+
+/** 復原剛完成的記事：記事、附圖、提醒一起回來 */
+async function restoreNote(ctx, body) {
+  const db = ctx.env.DB;
+  const key = noteUndoKey(ctx.chatId, Number(body.id));
+  const saved = await db.prepare("SELECT value, updated_at FROM kv WHERE key = ?").bind(key).first();
+  if (!saved || ctx.now - saved.updated_at > NOTE_UNDO_MS) bad("太久了，沒辦法復原");
+  // 先刪再寫回：連按兩次只有一次有效
+  if (!(await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run()).meta.changes) bad("已經復原了");
+  const { note, reminders } = JSON.parse(saved.value);
+  await reinsert(db, "notes", note);
+  for (const r of reminders) {
+    if (!(await db.prepare("SELECT 1 FROM reminders WHERE id = ?").bind(r.id).first())) await reinsert(db, "reminders", r);
+  }
+  await logHistory(ctx, noteHist("undo", [note]));
+  const row = await findNote(ctx, note.id);
+  return { note: noteView(ctx, row, reminders.length ? Math.min(...reminders.map((r) => r.due_at)) : null) };
+}
+
+async function editNote(ctx, id, body) {
+  const note = await findNote(ctx, id);
   if (!note) return null;
   const category = body.category == null ? note.category : categoryKey(body.category);
   const text = body.text == null ? note.text : cleanText(body.text, MAX_NOTE_LEN) || bad("請輸入內容");
@@ -151,15 +196,15 @@ async function editNote(ctx, num, body) {
     await ctx.env.DB.prepare("UPDATE notes SET category = ?, text = ? WHERE id = ? AND chat_id = ?").bind(category, text, note.id, ctx.chatId).run();
     await logHistory(ctx, [{ kind: "note", action: "edit", ref_id: note.id, text: `${noteLabel(note)} → ${noteLabel({ category, text })}` }]);
   }
-  return { note: { num: note.num, category, text, hasImage: Boolean(note.image_key), dueAt: null } };
+  return { note: noteView(ctx, { ...note, category, text }) };
 }
 
-const expenseView = (r, home, names, now) => {
+const expenseView = (r, home, names, { now, tz }) => {
   const currency = r.currency || home || "";
   return {
-    num: r.num, title: r.title, category: r.category, cents: r.cents, currency,
+    id: r.id, num: r.num, title: r.title, category: r.category, cents: r.cents, currency,
     money: fmtMoney(r.cents, currency || null), date: r.spent_on, who: names.get(r.user_id) ?? "（某人）",
-    today: r.spent_on === taipeiDay(now),
+    today: r.spent_on === dayIn(now, tz),
   };
 };
 
@@ -173,7 +218,7 @@ async function listExpenses(ctx) {
   const names = new Map();
   await Promise.all([...new Set(results.map((r) => r.user_id).filter(Boolean))].map(async (u) => names.set(u, await memberName(ctx.env, ctx.chatId, u))));
   const home = setting?.currency || null;
-  return { expenses: results.map((r) => expenseView(r, home, names, ctx.now)), month: month?.n ? month.text : null, monthCount: month?.n ?? 0 };
+  return { expenses: results.map((r) => expenseView(r, home, names, ctx)), month: month?.n ? month.text : null, monthCount: month?.n ?? 0 };
 }
 
 async function createExpense(ctx, body) {
@@ -185,16 +230,16 @@ async function createExpense(ctx, body) {
     : EXPENSE_CATEGORIES.some((c) => c.key === body.category) ? body.category : bad("分類不對");
   const rawTitle = cleanText(body.title, MAX_TITLE_LEN);
   const title = rawTitle || (category ? expCat(category).name : bad("請輸入內容"));
-  const day = parseDate(body.date, ctx.now);
+  const day = parseDate(body.date, ctx);
   const r = await addExpense(ctx, { cents, title, category: category ?? categorize(title), day, currency: currencyIn });
-  return { num: r.num, line: r.line };
+  return { id: r.id, num: r.num, line: r.line };
 }
 
 
 // ───────────────────────── 花費月報 ─────────────────────────
 
-function parseMonth(v, now) {
-  const cur = taipeiDay(now).slice(0, 7);
+function parseMonth(v, { now, tz }) {
+  const cur = dayIn(now, tz).slice(0, 7);
   if (v == null || v === "") return cur;
   const s = String(v);
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(s) || s > cur || s < "2000-01") bad("月份不對");
@@ -217,7 +262,7 @@ async function nameMap(ctx, userIds) {
  * 明細（最多 400 筆，新到舊）與每天的照片張數另外給，給畫面點某一天時用。
  */
 async function monthReport(ctx, monthIn) {
-  const month = parseMonth(monthIn, ctx.now);
+  const month = parseMonth(monthIn, ctx);
   const [from, to] = monthRange(month);
   const db = ctx.env.DB;
   const W = "chat_id = ? AND spent_on BETWEEN ? AND ?";
@@ -262,47 +307,47 @@ async function monthReport(ctx, monthIn) {
   const earliest = [firstExp?.d, firstPhoto?.d].filter(Boolean).sort()[0];
   return {
     month, currencies, count,
-    entries: detail.results.map((r) => expenseView(r, home, names, ctx.now)),
+    entries: detail.results.map((r) => expenseView(r, home, names, ctx)),
     truncated: count > detail.results.length,
     photoDays: Object.fromEntries(photos.results.map((p) => [p.day, p.n])),
     earliest: earliest ? earliest.slice(0, 7) : month,
   };
 }
 
-async function viewExpense(ctx, num) {
-  const row = await ctx.env.DB.prepare("SELECT * FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
+async function viewExpense(ctx, id) {
+  const row = await ctx.env.DB.prepare("SELECT * FROM expenses WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
   if (!row) return null;
-  return expenseView(row, await homeCurrency(ctx), await nameMap(ctx, [row.user_id]), ctx.now);
+  return expenseView(row, await homeCurrency(ctx), await nameMap(ctx, [row.user_id]), ctx);
 }
 
 /** 修改花費：金額、內容、分類、日期、幣別（沒給的不動），跟聊天室的「改花費」同一個函式 */
-async function patchExpense(ctx, num, body) {
-  const row = await ctx.env.DB.prepare("SELECT * FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
+async function patchExpense(ctx, id, body) {
+  const row = await ctx.env.DB.prepare("SELECT * FROM expenses WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
   if (!row) return null;
   const cmd = { ref: { id: row.id } };
   if (body.amount != null) cmd.cents = parseCents(body.amount);
   if (body.title != null) cmd.title = cleanText(body.title, MAX_TITLE_LEN) || bad("請輸入內容");
   if (body.category != null) cmd.category = EXPENSE_CATEGORIES.some((c) => c.key === body.category) ? body.category : bad("分類不對");
-  if (body.date != null) cmd.day = parseDate(body.date, ctx.now);
+  if (body.date != null) cmd.day = parseDate(body.date, ctx);
   if (body.currency !== undefined) {
     const c = body.currency === null || body.currency === "" ? null : String(body.currency).toUpperCase();
     if (c && !/^[A-Z]{3}$/.test(c)) bad("幣別不對");
     cmd.currency = c;
   }
   await expEdit(cmd, ctx);
-  return { expense: await viewExpense(ctx, num) };
+  return { expense: await viewExpense(ctx, row.id) };
 }
 
 const undoKey = (ctx) => `app-undo:${ctx.chatId}:${ctx.userId}`;
 
 /** 刪除花費：先把整列記在 kv（10 分鐘內可以「復原」，連編號、記帳的人一起還原） */
-async function deleteExpense(ctx, num) {
+async function deleteExpense(ctx, id) {
   const db = ctx.env.DB;
-  const row = await db.prepare("SELECT * FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
+  const row = await db.prepare("SELECT * FROM expenses WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
   if (!row) return null;
   await db.prepare("INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
     .bind(undoKey(ctx), JSON.stringify(row), ctx.now).run();
-  await expDelete({ num }, ctx);
+  await expDelete({ id: row.id }, ctx);
   return { ok: true };
 }
 
@@ -312,31 +357,23 @@ async function restoreExpense(ctx) {
   if (!saved || ctx.now - saved.updated_at > UNDO_MS) bad("太久了，沒辦法復原");
   const r = JSON.parse(saved.value);
   if (r.chat_id !== ctx.chatId) bad("沒辦法復原");
-  const cols = { user_id: r.user_id, cents: r.cents, title: r.title, category: r.category, spent_on: r.spent_on, created_at: r.created_at, currency: r.currency };
-  let num = r.num;
-  try {
-    await db.prepare(`INSERT INTO expenses (chat_id, num, ${Object.keys(cols).join(", ")}) VALUES (?, ?, ${Object.keys(cols).map(() => "?").join(", ")})`)
-      .bind(ctx.chatId, num, ...Object.values(cols)).run();
-  } catch (e) {
-    if (!/UNIQUE/i.test(String(e.message))) throw e;
-    num = (await insertNumbered(db, "expenses", ctx.chatId, cols)).num;   // 原本的編號被別筆用掉了：給新編號
-  }
-  const row = await db.prepare("SELECT id FROM expenses WHERE chat_id = ? AND num = ?").bind(ctx.chatId, num).first();
+  await reinsert(db, "expenses", r);
   await db.prepare("DELETE FROM kv WHERE key = ?").bind(undoKey(ctx)).run();
-  await logHistory(ctx, [{ kind: "expense", action: "undo", ref_id: row.id, text: `${r.title} ${fmtMoney(r.cents, r.currency || (await homeCurrency(ctx)))}` }]);
-  return { num, expense: await viewExpense(ctx, num) };
+  await logHistory(ctx, [{ kind: "expense", action: "undo", ref_id: r.id, text: `${r.title} ${fmtMoney(r.cents, r.currency || (await homeCurrency(ctx)))}` }]);
+  const expense = await viewExpense(ctx, r.id);
+  return { num: expense.num, expense };
 }
 
 // ───────────────────────── 照片相簿 ─────────────────────────
 
 const photoView = (r, names) => ({
-  day: r.day, seq: r.seq, caption: r.caption ?? "", who: r.user_id ? names.get(r.user_id) ?? "（某人）" : "（某人）",
+  id: r.id, day: r.day, seq: r.seq, caption: r.caption ?? "", who: r.user_id ? names.get(r.user_id) ?? "（某人）" : "（某人）",
   thumb: `/img/${r.image_key}_p`, full: `/img/${r.image_key}`,
 });
 
 /** 一個月的照片，依日期新到舊；每天附當天的花費總額（依幣別分開） */
 async function listPhotos(ctx, monthIn) {
-  const month = parseMonth(monthIn, ctx.now);
+  const month = parseMonth(monthIn, ctx);
   const [from, to] = monthRange(month);
   const db = ctx.env.DB;
   const [photos, spent, home, left, firstPhoto] = await Promise.all([
@@ -360,16 +397,18 @@ async function listPhotos(ctx, monthIn) {
   };
 }
 
-async function patchPhoto(ctx, day, seq, body) {
-  const row = await findPhoto(ctx, day, seq);
+const photoById = (ctx, id) => ctx.env.DB.prepare("SELECT * FROM day_photos WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
+
+async function patchPhoto(ctx, id, body) {
+  const row = await photoById(ctx, id);
   if (!row) return null;
-  const caption = cleanText(body.caption, MAX_CAPTION_LEN);
+  const caption = body.caption === undefined ? row.caption ?? "" : cleanText(body.caption, MAX_CAPTION_LEN);
   await ctx.env.DB.prepare("UPDATE day_photos SET caption = ? WHERE id = ? AND chat_id = ?").bind(caption || null, row.id, ctx.chatId).run();
   return { photo: photoView({ ...row, caption }, await nameMap(ctx, [row.user_id])) };
 }
 
-async function deletePhoto(ctx, day, seq) {
-  const row = await findPhoto(ctx, day, seq);
+async function deletePhoto(ctx, id) {
+  const row = await photoById(ctx, id);
   if (!row) return null;
   await removePhoto(ctx, row);
   return { ok: true };
@@ -391,7 +430,7 @@ function sniffImage(bytes) {
  */
 async function uploadPhoto(ctx, request, url) {
   if (!ctx.env.IMAGES) bad("照片功能尚未設定");
-  const day = parseDate(url.searchParams.get("day"), ctx.now);
+  const day = parseDate(url.searchParams.get("day"), ctx);
   const declared = Number(request.headers.get("content-length"));
   if (declared > MAX_UPLOAD_BYTES) return fail(413, "too_large", "圖片太大（上限 10MB）");
   if (!/^multipart\/form-data/i.test(request.headers.get("content-type") ?? "")) bad("格式不對");
@@ -448,19 +487,20 @@ export async function handleAppApi(request, env, exec) {
     let m;
     if (method === "GET" && path === "me") return json(await me(ctx));
     if (method === "GET" && path === "notes") return json(await listNotes(ctx));
+    const gone = () => fail(404, "not_found", "這筆已經不在了");
     if (method === "POST" && path === "notes") return json(await addNote(ctx, await readBody(request)), 201);
-    if (method === "POST" && path === "notes/restore") return json(await addNote(ctx, await readBody(request), true), 201);
+    if (method === "POST" && path === "notes/restore") return json(await restoreNote(ctx, await readBody(request)), 201);
     if ((m = path.match(/^notes\/(\d+)\/done$/)) && method === "POST") {
       const r = await doneNote(ctx, Number(m[1]));
-      return r ? json(r) : fail(404, "not_found", "這筆記事已經完成或刪除了");
+      return r ? json(r) : gone();
     }
     if ((m = path.match(/^notes\/(\d+)$/)) && method === "PATCH") {
       const r = await editNote(ctx, Number(m[1]), await readBody(request));
-      return r ? json(r) : fail(404, "not_found", "這筆記事已經完成或刪除了");
+      return r ? json(r) : gone();
     }
     if ((m = path.match(/^expenses\/(\d+)$/)) && method === "PATCH") {
       const r = await patchExpense(ctx, Number(m[1]), await readBody(request));
-      return r ? json(r) : fail(404, "not_found", "這筆花費已經刪除了");
+      return r ? json(r) : gone();
     }
     if (method === "POST" && path === "expenses/restore") return json(await restoreExpense(ctx), 201);
     if (method === "GET" && path === "report") return json(await monthReport(ctx, url.searchParams.get("month")));
@@ -469,18 +509,17 @@ export async function handleAppApi(request, env, exec) {
       const r = await uploadPhoto(ctx, request, url);
       return r instanceof Response ? r : json(r, 201);
     }
-    if ((m = path.match(/^photos\/(\d{4}-\d{2}-\d{2})\/(\d{1,3})$/)) && (method === "PATCH" || method === "DELETE")) {
-      const seq = Number(m[2]);
-      const r = method === "PATCH" ? await patchPhoto(ctx, m[1], seq, await readBody(request)) : await deletePhoto(ctx, m[1], seq);
-      return r ? json(r) : fail(404, "not_found", "這張照片已經刪除了");
+    if ((m = path.match(/^photos\/(\d+)$/)) && (method === "PATCH" || method === "DELETE")) {
+      const r = method === "PATCH" ? await patchPhoto(ctx, Number(m[1]), await readBody(request)) : await deletePhoto(ctx, Number(m[1]));
+      return r ? json(r) : gone();
     }
     if ((m = path.match(/^expenses\/(\d+)$/)) && method === "DELETE") {
-      const num = Number(m[1]);
-      const exists = await ctx.env.DB.prepare("SELECT 1 FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
-      if (!exists) return fail(404, "not_found", "這筆花費已經刪除了");
+      const id = Number(m[1]);
+      const exists = await ctx.env.DB.prepare("SELECT 1 FROM expenses WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
+      if (!exists) return gone();
       // ?undo=1＝撤銷剛記的那筆（歷史記「撤銷」）；其他＝刪除（10 分鐘內可用「復原」找回）
-      if (url.searchParams.get("undo") === "1") { await expDelete({ num }, ctx, true); return json({ ok: true }); }
-      return json(await deleteExpense(ctx, num));
+      if (url.searchParams.get("undo") === "1") { await expDelete({ id }, ctx, true); return json({ ok: true }); }
+      return json(await deleteExpense(ctx, id));
     }
     if (method === "GET" && path === "expenses") return json(await listExpenses(ctx));
     if (method === "POST" && path === "expenses") return json(await createExpense(ctx, await readBody(request)), 201);

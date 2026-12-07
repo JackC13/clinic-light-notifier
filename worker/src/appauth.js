@@ -11,6 +11,7 @@
 
 import { familyChats, isInvited } from "./access.js";
 import { memberProfile } from "./line.js";
+import { chatTimezone } from "./tz.js";
 
 export const TOKEN_TTL_MS = 30 * 86400_000;
 const RATE_LIMIT_PER_MIN = 90;
@@ -119,7 +120,7 @@ async function rateLimited(env, userId, now) {
 /**
  * API 請求的身分檢查。成功回傳 { ctx }（ctx 跟聊天指令的 ctx 同形，可以直接丟給既有函式）；
  * 失敗回傳 { status, error }：
- *   503 not_configured｜401 no_login / bad_token / expired｜403 forbidden / not_member（一對一不是本人）｜429 rate_limited
+ *   503 not_configured｜401 no_login / bad_token / expired｜403 forbidden / not_member（不是本人／不在群組）｜503 member_check_failed｜429 rate_limited
  */
 export async function authenticate(request, env, now = Date.now()) {
   if (!appConfigured(env)) return { status: 503, error: "not_configured" };
@@ -136,30 +137,39 @@ export async function authenticate(request, env, now = Date.now()) {
   const invited = !familyChats(env).includes(chatId);
   if (invited && !(await isInvited(env, chatId))) return { status: 403, error: "forbidden" };
 
-  if (!(await memberOk(env, chatId, user, now))) return { status: 403, error: "not_member" };
+  const denied = await checkMember(env, chatId, user, now);
+  if (denied) return denied;
   if (await rateLimited(env, user.sub, now)) return { status: 429, error: "rate_limited" };
 
   return {
-    ctx: { env, chatId, userId: user.sub, now, isDirect: chatId.startsWith("U"), invited, canPush: false, origin: new URL(request.url).origin },
+    ctx: { env, chatId, userId: user.sub, now, isDirect: chatId.startsWith("U"), invited, canPush: false, origin: new URL(request.url).origin, tz: await chatTimezone(env, chatId) },
     user,
   };
 }
 
+const MEMBER_CACHE_MS = 5 * 60_000;
+const memberCache = new Map();   // 同一個 isolate 內：確認過是成員的，5 分鐘內不用再問
+export const __clearMemberCacheForTest = () => memberCache.clear();
+
 /**
- * 這個人可以用這個聊天室嗎？
+ * 這個人現在可以用這個聊天室嗎？回傳 null＝可以，否則 { status, error }
  *   一對一：LINE 帳號要就是聊天室本人
- *   已知成員（members 表）：通過
- *   不認識：照樣放行（簽章連結只發在這個聊天室裡；LINE 的成員 API 對沒同意個人資料的人也會回 404，不能拿來擋人），
- *   順便問 LINE（免費）拿名字記下來，拿不到就用 ID token 裡的名字
+ *   群組／多人聊天室：問 LINE 的成員資料 API（免費）。404＝不是成員（含已退出）；
+ *   問不到（網路、5xx、429）先擋下請對方再試，不能因此放行
  */
-async function memberOk(env, chatId, user, now) {
-  if (chatId.startsWith("U")) return chatId === user.sub;
-  const known = await env.DB.prepare("SELECT 1 FROM members WHERE chat_id = ? AND user_id = ?").bind(chatId, user.sub).first();
-  if (known) return true;
-  const name = (await memberProfile(env, chatId, user.sub)).name ?? user.name;
+async function checkMember(env, chatId, user, now) {
+  if (chatId.startsWith("U")) return chatId === user.sub ? null : { status: 403, error: "not_member" };
+  const key = `${chatId}|${user.sub}`;
+  if (memberCache.get(key) > now) return null;
+  const profile = await memberProfile(env, chatId, user.sub);
+  if (profile.status === 404) return { status: 403, error: "not_member" };
+  if (profile.status !== 200) return { status: 503, error: "member_check_failed" };
+  if (memberCache.size > 500) memberCache.clear();
+  memberCache.set(key, now + MEMBER_CACHE_MS);
+  const name = profile.name ?? user.name;
   if (name) {
     await env.DB.prepare("INSERT OR IGNORE INTO members (chat_id, user_id, name, updated_at) VALUES (?, ?, ?, ?)")
       .bind(chatId, user.sub, name, now).run();
   }
-  return true;
+  return null;
 }

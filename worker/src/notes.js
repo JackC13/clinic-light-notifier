@@ -11,3 +11,17 @@ export async function deleteImages(env, rows) {
   await Promise.allSettled(rows.filter((r) => r.image_key).flatMap((r) =>
     [env.IMAGES.delete(`img:${r.image_key}`), env.IMAGES.delete(`img:${r.image_key}_p`)]));
 }
+
+// ── 小程式「完成 → 復原」：整筆記事（含附圖、提醒）暫存 10 分鐘，過期才刪圖 ──
+export const NOTE_UNDO_MS = 10 * 60_000;
+export const noteUndoKey = (chatId, id) => `note-undo:${chatId}:${id}`;
+
+/** 排程：清掉過期的復原資料和圖片（一次最多 10 筆，免得超過 subrequest 上限） */
+export async function cleanupNoteUndo(env, now) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM kv WHERE key LIKE 'note-undo:%' AND updated_at < ? LIMIT 10")
+    .bind(now - NOTE_UNDO_MS).all();
+  for (const r of results) {
+    await deleteImages(env, [JSON.parse(r.value).note]);
+    await env.DB.prepare("DELETE FROM kv WHERE key = ?").bind(r.key).run();
+  }
+}

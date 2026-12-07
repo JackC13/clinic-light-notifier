@@ -190,8 +190,8 @@ test("自動回報：臺大連續讀不到", async (t) => {
   assert.ok(env.DB.raw.prepare("SELECT kind FROM reports").all().some((r) => r.kind === "ntuh"));
 });
 
-test("回報列表：家人看得到最近 10 則，受邀聊天室不行", async (t) => {
-  const env = makeEnv();
+test("回報列表：只有管理者看得到最近 10 則，受邀聊天室不行", async (t) => {
+  const env = makeEnv({ ADMIN_USER_ID: "U1" });
   mock(t);
   for (let i = 1; i <= 12; i++) env.DB.raw.prepare("INSERT INTO reports (kind, message, created_at) VALUES ('user', ?, ?)").run(`問題${i}`, NOW + i);
   env.DB.raw.prepare("INSERT INTO invited_chats (chat_id, added_at) VALUES ('Cguest', 1)").run();
@@ -203,4 +203,7 @@ test("回報列表：家人看得到最近 10 則，受邀聊天室不行", asyn
   assert.doesNotMatch(text, /問題2\n|問題1\n/);
   await say(env, "回報列表", { chat: "Cguest" });
   assert.match(seen.replies.at(-1).text, /只有管理者/);
+  env.ADMIN_USER_ID = "Uboss";
+  await say(env, "回報列表");
+  assert.match(seen.replies.at(-1).text, /只有管理者本人/);
 });

@@ -213,7 +213,8 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
     expired: ["⌛", "連結過期了", "請回到聊天室，輸入「小程式」重新拿一個連結。"],
     bad_token: ["🔗", "連結不正確", "請回到聊天室，按選單裡的按鈕，或輸入「小程式」。"],
     forbidden: ["🔒", "這個聊天室還沒有授權", "請管理者先把這個聊天室加到授權名單。"],
-    not_member: ["🔒", "只有聊天室本人可以使用", "請用聊天室的按鈕開啟。"],
+    not_member: ["🔒", "只有聊天室裡的人可以使用", "請用你所在聊天室的按鈕開啟。"],
+    member_check_failed: ["⏳", "暫時確認不了身分", "請稍後再開一次。"],
     not_configured: ["🛠", "小程式還沒設定好", "管理者需要先設定 LIFF（LIFF_ID、LINE_LOGIN_CHANNEL_ID）。"],
     rate_limited: ["🐢", "操作太頻繁了", "休息一分鐘再試。"]
   };
@@ -320,7 +321,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
       var items = shown.filter(function (n) { return n.category === c.key; });
       if (!items.length) return;
       if (S.tab === "all") body.appendChild(h("div", { class: "cat", text: c.icon + " " + c.name }));
-      items.forEach(function (n) { body.appendChild(S.editing === n.num ? editor(n) : noteRow(n)); });
+      items.forEach(function (n) { body.appendChild(S.editing === n.id ? editor(n) : noteRow(n)); });
     });
     var fab = h("button", { class: "fab", "aria-label": "新增記事", onclick: function () { S.sheet = true; renderNotes(); }, text: "＋" });
     frame("記事", [tabs, body], [fab, S.sheet ? addSheet() : null]);
@@ -328,16 +329,16 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
     if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   }
 
-  function dueText(ms) {
-    var d = new Date(ms + 8 * 3600000);
-    return "⏰ " + (d.getUTCMonth() + 1) + "/" + d.getUTCDate() + " " + String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+  function dueText(wall) {
+    var d = new Date(wall);
+    return "⏰ " + (d.getUTCMonth() + 1) + "/" + d.getUTCDate() + " " + String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0") + (cfg.zone ? "（" + cfg.zone + "）" : "");
   }
 
   function noteRow(n) {
-    var meta = [n.hasImage ? "📷 有附圖" : "", n.dueAt ? dueText(n.dueAt) : ""].filter(Boolean).join("　");
+    var meta = [n.hasImage ? "📷 有附圖" : "", n.dueWall ? dueText(n.dueWall) : ""].filter(Boolean).join("　");
     var row = h("div", { class: "item" + (n.done ? " gone" : ""), "data-num": n.num },
       h("button", { class: "check", role: "checkbox", "aria-checked": n.done ? "true" : "false", "aria-label": "完成：" + n.text, onclick: function () { complete(n); } }, h("i", { text: "✓" })),
-      h("button", { class: "txt", "aria-label": "修改：" + n.text, onclick: function () { if (!n.done) { S.editing = n.num; renderNotes(); } } },
+      h("button", { class: "txt", "aria-label": "修改：" + n.text, onclick: function () { if (!n.done) { S.editing = n.id; renderNotes(); } } },
         h("span", { text: n.text }), meta ? h("small", { text: meta }) : null));
     return row;
   }
@@ -360,8 +361,8 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
       var text = input.value.trim();
       if (!text) { toast("請輸入內容", null); return; }
       if (text === n.text && cat === n.category) { S.editing = null; return renderNotes(); }
-      api("PATCH", "notes/" + n.num, { text: text, category: cat }).then(function (d) {
-        S.notes = S.notes.map(function (x) { return x.num === n.num ? Object.assign({}, x, d.note, { dueAt: x.dueAt }) : x; });
+      api("PATCH", "notes/" + n.id, { text: text, category: cat }).then(function (d) {
+        S.notes = S.notes.map(function (x) { return x.id === n.id ? Object.assign({}, x, d.note, { dueAt: x.dueAt, dueWall: x.dueWall }) : x; });
         S.editing = null; renderNotes(); toast("已修改", null);
       }).catch(oops);
     }
@@ -374,18 +375,18 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
   function complete(n) {
     if (n.done) return;
     n.done = true; renderNotes();
-    api("POST", "notes/" + n.num + "/done").then(function (d) {
-      setTimeout(function () { S.notes = S.notes.filter(function (x) { return x.num !== n.num; }); if (view === "notes") renderNotes(); }, 500);
+    api("POST", "notes/" + n.id + "/done").then(function (d) {
+      setTimeout(function () { S.notes = S.notes.filter(function (x) { return x.id !== n.id; }); if (view === "notes") renderNotes(); }, 500);
       toast("完成了：" + d.note.text, { label: "復原", run: function () { undoDone(d.note); } });
     }).catch(function (e) {
       n.done = false;
-      if (e.status === 404) { S.notes = S.notes.filter(function (x) { return x.num !== n.num; }); renderNotes(); }
+      if (e.status === 404) { S.notes = S.notes.filter(function (x) { return x.id !== n.id; }); renderNotes(); }
       else renderNotes();
       oops(e);
     });
   }
   function undoDone(note) {
-    api("POST", "notes/restore", { category: note.category, text: note.text }).then(function () { return load(); }).then(function () { toast("已復原", null); }).catch(oops);
+    api("POST", "notes/restore", { id: note.id }).then(function () { return load(); }).then(function () { toast("已復原", null); }).catch(oops);
   }
 
   function addSheet() {
@@ -451,7 +452,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
       api("POST", "expenses", { amount: F.amount, currency: F.currency, title: F.title, category: F.category || null, date: F.date })
         .then(function (d) {
           F.amount = ""; F.title = ""; F.category = ""; F.date = cfg.today;
-          toast(d.line, { label: "撤銷", run: function () { undoExpense(d.num); } });
+          toast(d.line, { label: "撤銷", run: function () { undoExpense(d.id); } });
           return load();
         }).catch(function (e) { saving = false; btn.disabled = false; btn.textContent = "記下來"; err.textContent = ERR[e.code] ? "" : e.message; oops(e); });
     }
@@ -467,8 +468,8 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
     frame("記一筆", form);
   }
 
-  function undoExpense(num) {
-    api("DELETE", "expenses/" + num + "?undo=1").then(function () { toast("已撤銷", null); return load(); }).catch(oops);
+  function undoExpense(id) {
+    api("DELETE", "expenses/" + id + "?undo=1").then(function () { toast("已撤銷", null); return load(); }).catch(oops);
   }
 
   function recent() {
@@ -485,7 +486,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
       del.addEventListener("click", function () {
         if (!armed) { armed = true; del.className = "del sure"; del.textContent = "確定刪除"; timer = setTimeout(function () { armed = false; del.className = "del"; del.textContent = "✕"; }, 3000); return; }
         clearTimeout(timer);
-        api("DELETE", "expenses/" + x.num).then(function () { toast("已刪除：" + x.title, null); return load(); }).catch(function (e) { oops(e); load(); });
+        api("DELETE", "expenses/" + x.id).then(function () { toast("已刪除：" + x.title, null); return load(); }).catch(function (e) { oops(e); load(); });
       });
       box.appendChild(h("div", { class: "exp" },
         h("div", { class: "m" }, h("span", { text: cat.icon + " " + x.title }), h("small", { text: (x.today ? "今天" : Number(parts[1]) + "/" + Number(parts[2])) + "｜" + x.who })),
@@ -679,12 +680,12 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
       if (f.currency !== x.currency) body.currency = f.currency;
       if (!Object.keys(body).length) return close();
       if (busy) return; busy = true;
-      api("PATCH", "expenses/" + x.num, body).then(function () { S.edit = null; toast("已修改", null); return load(); })
+      api("PATCH", "expenses/" + x.id, body).then(function () { S.edit = null; toast("已修改", null); return load(); })
         .catch(function (e) { busy = false; err.textContent = ERR[e.code] ? "" : e.message; oops(e); });
     }
     function del() {
       if (busy) return; busy = true;
-      api("DELETE", "expenses/" + x.num).then(function () {
+      api("DELETE", "expenses/" + x.id).then(function () {
         S.edit = null;
         toast("已刪除：" + x.title, { label: "復原", run: function () { api("POST", "expenses/restore").then(function () { toast("已復原", null); return load(); }).catch(oops); } });
         return load();
@@ -765,12 +766,12 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
     function saveCaption() {
       var text = input.value.trim();
       if (text === p.caption) return toast("沒有變更", null);
-      api("PATCH", "photos/" + p.day + "/" + p.seq, { caption: text }).then(function (r) {
+      api("PATCH", "photos/" + p.id, { caption: text }).then(function (r) {
         p.caption = r.photo.caption; toast(text ? "已存備註" : "已清除備註", null); keepScroll(renderPhotos);
       }).catch(function (e) { closeLight(); oops(e); });
     }
     function remove() {
-      api("DELETE", "photos/" + p.day + "/" + p.seq).then(function () {
+      api("DELETE", "photos/" + p.id).then(function () {
         closeLight(); toast("已刪除照片", null); return load();
       }).catch(function (e) { closeLight(); if (e.status === 404) load(); oops(e); });
     }

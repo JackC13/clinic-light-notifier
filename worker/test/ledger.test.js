@@ -348,7 +348,7 @@ test("ledger: 自由格式記帳＋別的幣別（逐筆標示，總額依幣別
   assert.match((await say(t, env, "午餐 85")).text, /午餐 A\$85（/);                 // 沒寫幣別＝聊天室的
   assert.match((await say(t, env, "記帳 加油 A$60")).text, /加油 A\$60（/);           // 同聊天室幣別
   assert.match((await say(t, env, "剛剛花了 120 停車")).text, /停車 A\$120（/);
-  assert.deepEqual(rows(env, "SELECT currency FROM expenses ORDER BY id").map((r) => r.currency), ["TWD", null, null, null]);
+  assert.deepEqual(rows(env, "SELECT currency FROM expenses ORDER BY id").map((r) => r.currency), ["TWD", "AUD", "AUD", "AUD"]);
 
   const q = (await say(t, env, "花費")).text;
   assert.match(q, /花費 A\$265｜NT\$539（4 筆）/);                                    // 不相加、不換算
@@ -369,7 +369,7 @@ test("ledger: 自由格式記帳＋別的幣別（逐筆標示，總額依幣別
     [[53900, "TWD", "kids", "2026-12-06"]]);
   const g = (await say(t, env, "改花費 2 A$20")).text;                                    // 回到聊天室的幣別
   assert.match(g, /NT\$539（小孩｜12\/6）\n→ 午餐 A\$20（/);
-  assert.equal(rows(env, "SELECT currency FROM expenses WHERE id = 2")[0].currency, null);
+  assert.equal(rows(env, "SELECT currency FROM expenses WHERE id = 2")[0].currency, "AUD");
   assert.match((await say(t, env, "花費 修改 2 12/1")).text, /→ 午餐 A\$20（小孩｜12\/1）/);
 });
 

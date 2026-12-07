@@ -193,7 +193,7 @@ test("app auth: 沒授權的聊天室（不在名單、沒受邀）一律 403，
   assert.equal((await call(env, "GET", "notes", { chat: GUEST })).status, 403);
 });
 
-test("app auth: 一對一聊天只有本人可以；不認識的群組成員放行並記下來", async (t) => {
+test("app auth: 一對一聊天只有本人可以；群組要問 LINE 確認是成員（5 分鐘快取）", async (t) => {
   const calls = fakeLine(t);
   __clearIdCacheForTest();
   const env = makeEnv({ ALLOWED_CHAT_IDS: `${FAMILY},U1` });
@@ -205,7 +205,7 @@ test("app auth: 一對一聊天只有本人可以；不認識的群組成員放�
   assert.deepEqual(rows(env, "SELECT chat_id, user_id, name FROM members"), [{ chat_id: FAMILY, user_id: "U2", name: "LINE名字" }]);
   const before = calls.length;
   await call(env, "GET", "notes", { id: "tok-U2" });
-  assert.equal(calls.filter((u) => u.includes("/member/")).length, 1, "已知成員不用再問 LINE");
+  assert.equal(calls.filter((u) => u.includes("/member/")).length, 1, "5 分鐘內不用再問 LINE");
   assert.ok(calls.length >= before);
 });
 
@@ -231,7 +231,7 @@ test("app notes: 新增、列出、修改、換分類、完成、復原（每個
 
   const a = await call(env, "POST", "notes", { body: { category: "buy", text: "  牛奶  " } });
   assert.equal(a.status, 201);
-  assert.deepEqual(a.body.note, { num: 1, category: "buy", text: "牛奶", hasImage: false, dueAt: null });
+  assert.deepEqual(a.body.note, { id: 1, num: 1, category: "buy", text: "牛奶", hasImage: false, dueAt: null, dueWall: null });
   await call(env, "POST", "notes", { body: { category: "bring", text: "健保卡" } });
   // 別的聊天室也從 #1 開始，而且互相看不到
   const g = await call(env, "POST", "notes", { chat: GUEST, body: { category: "todo", text: "繳費" } });
@@ -253,16 +253,17 @@ test("app notes: 新增、列出、修改、換分類、完成、復原（每個
   assert.equal((await call(env, "PATCH", "notes/1", { body: { text: "   " } })).status, 400);
   assert.equal((await call(env, "PATCH", "notes/99", { body: { text: "x" } })).status, 404);
 
-  // 完成＝跟聊天室「完成 2」一樣把記事拿掉；附圖也刪
+  // 完成＝跟聊天室「完成 2」一樣把記事拿掉；附圖留到復原期限過後
   env.DB.raw.prepare("UPDATE notes SET image_key = 'k1' WHERE num = 2 AND chat_id = ?").run(FAMILY);
   await env.IMAGES.put("img:k1", "x"); await env.IMAGES.put("img:k1_p", "x");
   const d = await call(env, "POST", "notes/2/done");
-  assert.deepEqual(d.body.note, { category: "bring", text: "健保卡" });
-  assert.equal(env.IMAGES.m.size, 0);
+  assert.deepEqual(d.body.note, { id: 2, category: "bring", text: "健保卡" });
+  assert.equal(env.IMAGES.m.size, 2);
   assert.equal((await call(env, "POST", "notes/2/done")).status, 404);
   // 復原
   const r = await call(env, "POST", "notes/restore", { body: d.body.note });
   assert.equal(r.status, 201);
+  assert.deepEqual([r.body.note.id, r.body.note.num, r.body.note.hasImage], [2, 2, true]);
   assert.deepEqual((await call(env, "GET", "notes")).body.notes.map((n) => n.text), ["鮮奶", "健保卡"]);
 
   // 歷史紀錄：誰做了什麼（名字從 members 表）
@@ -316,9 +317,9 @@ test("app expenses: 記一筆、列出、刪除／撤銷（編號、幣別、歷
   await call(env, "POST", "expenses", { body: { amount: "85", title: "", category: "food" } });
 
   assert.deepEqual(rows(env, "SELECT num, cents, title, category, spent_on, currency FROM expenses ORDER BY id"), [
-    { num: 1, cents: 3034, title: "woolworths 牛奶、吐司", category: "food", spent_on: "2026-12-07", currency: null },   // 跟聊天室幣別相同就不另存
+    { num: 1, cents: 3034, title: "woolworths 牛奶、吐司", category: "food", spent_on: "2026-12-07", currency: "AUD" },   // 記下當時的幣別
     { num: 2, cents: 120000, title: "房租", category: "daily", spent_on: "2026-12-05", currency: "TWD" },
-    { num: 3, cents: 8500, title: "餐飲", category: "food", spent_on: "2026-12-07", currency: null },
+    { num: 3, cents: 8500, title: "餐飲", category: "food", spent_on: "2026-12-07", currency: "AUD" },
   ]);
 
   const list = (await call(env, "GET", "expenses")).body;
@@ -369,7 +370,8 @@ test("app: 兩個聊天室的花費互相看不到、動不到", async (t) => {
   await call(env, "POST", "expenses", { body: { amount: "50", title: "家人的" } });
   await call(env, "POST", "expenses", { chat: GUEST, body: { amount: "7", title: "訪客的" } });
   assert.deepEqual((await call(env, "GET", "expenses", { chat: GUEST })).body.expenses.map((e) => e.title), ["訪客的"]);
-  assert.equal((await call(env, "DELETE", "expenses/1", { chat: GUEST })).status, 200);   // 訪客的 #1 是自己的那筆
+  assert.equal((await call(env, "DELETE", "expenses/1", { chat: GUEST })).status, 404);   // id 1 是家人的
+  assert.equal((await call(env, "DELETE", "expenses/2", { chat: GUEST })).status, 200);
   assert.equal(rows(env, "SELECT title FROM expenses").map((r) => r.title).join(), "家人的");
   assert.equal((await call(env, "GET", "nope")).status, 404);
 });
@@ -518,12 +520,12 @@ test("app expenses: 修改金額／內容／分類／日期／幣別（跟「改
 
   const r = await call(env, "PATCH", "expenses/1", { body: { amount: "12.5", title: "晚餐", category: "daily", date: "2026-12-05", currency: "TWD" } });
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body.expense, { num: 1, title: "晚餐", category: "daily", cents: 1250, currency: "TWD", money: "NT$12.5", date: "2026-12-05", who: "LINE名字", today: false });
+  assert.deepEqual(r.body.expense, { id: 1, num: 1, title: "晚餐", category: "daily", cents: 1250, currency: "TWD", money: "NT$12.5", date: "2026-12-05", who: "LINE名字", today: false });
   assert.deepEqual(rows(env, "SELECT cents, title, category, spent_on, currency FROM expenses")[0], { cents: 1250, title: "晚餐", category: "daily", spent_on: "2026-12-05", currency: "TWD" });
   // 改回聊天室幣別＝不另存
   const back = await call(env, "PATCH", "expenses/1", { body: { currency: "AUD" } });
   assert.equal(back.body.expense.money, "A$12.5");
-  assert.equal(rows(env, "SELECT currency FROM expenses")[0].currency, null);
+  assert.equal(rows(env, "SELECT currency FROM expenses")[0].currency, "AUD");
   // 沒給的欄位不動
   await call(env, "PATCH", "expenses/1", { body: { title: "宵夜" } });
   assert.deepEqual(rows(env, "SELECT cents, title FROM expenses")[0], { cents: 1250, title: "宵夜" });
@@ -639,19 +641,19 @@ test("app photos: 備註（修改、清除、太長截斷）、刪除（圖片�
   __clearIdCacheForTest();
   const env = makeEnv();
   await upload(env, "2026-12-05"); await upload(env, "2026-12-05"); await upload(env, "2026-12-05", { caption: "舊的" });
-  assert.equal((await call(env, "PATCH", "photos/2026-12-05/2", { body: { caption: "價目牌" } })).body.photo.caption, "價目牌");
-  assert.equal((await call(env, "PATCH", "photos/2026-12-05/3", { body: { caption: "" } })).body.photo.caption, "");
-  assert.equal((await call(env, "PATCH", "photos/2026-12-05/1", { body: { caption: "字".repeat(100) } })).body.photo.caption.length, 60);
+  assert.equal((await call(env, "PATCH", "photos/2", { body: { caption: "價目牌" } })).body.photo.caption, "價目牌");
+  assert.equal((await call(env, "PATCH", "photos/3", { body: { caption: "" } })).body.photo.caption, "");
+  assert.equal((await call(env, "PATCH", "photos/1", { body: { caption: "字".repeat(100) } })).body.photo.caption.length, 60);
   assert.deepEqual(rows(env, "SELECT seq, caption FROM day_photos ORDER BY seq").map((r) => [r.seq, r.caption === null ? null : r.caption.length > 10 ? "長" : r.caption]), [[1, "長"], [2, "價目牌"], [3, null]]);
-  assert.equal((await call(env, "PATCH", "photos/2026-12-05/9", { body: { caption: "x" } })).status, 404);
-  assert.equal((await call(env, "PATCH", "photos/12-05/1", { body: { caption: "x" } })).status, 404);
+  assert.equal((await call(env, "PATCH", "photos/9", { body: { caption: "x" } })).status, 404);
+  assert.equal((await call(env, "PATCH", "photos/2026-12-05/1", { body: { caption: "x" } })).status, 404);
 
   const key = rows(env, "SELECT image_key FROM day_photos WHERE seq = 2")[0].image_key;
-  assert.equal((await call(env, "DELETE", "photos/2026-12-05/2")).status, 200);
+  assert.equal((await call(env, "DELETE", "photos/2")).status, 200);
   assert.equal(env.IMAGES.m.has(`img:${key}`) || env.IMAGES.m.has(`img:${key}_p`), false);
   assert.equal(env.IMAGES.m.size, 4);
   assert.deepEqual(rows(env, "SELECT seq FROM day_photos ORDER BY seq").map((r) => r.seq), [1, 3]);
-  assert.equal((await call(env, "DELETE", "photos/2026-12-05/2")).status, 404);
+  assert.equal((await call(env, "DELETE", "photos/2")).status, 404);
   assert.deepEqual(rows(env, "SELECT kind, action, user_id FROM history WHERE kind = 'photo'").map((h) => `${h.action}:${h.user_id}`), ["delete:U1"]);
   // 刪掉後新的照片接著編（不重排、不補洞）
   assert.equal((await upload(env, "2026-12-05")).body.photo.seq, 4);
@@ -714,12 +716,11 @@ test("app photos: 兩個聊天室的相簿互相看不到、改不到、刪不�
   const mine = await upload(env, "2026-12-05", { caption: "家人的" });
   await upload(env, "2026-12-05", { chat: GUEST, caption: "訪客的" });
   assert.deepEqual((await call(env, "GET", "photos", { chat: GUEST })).body.days.flatMap((d) => d.photos.map((p) => p.caption)), ["訪客的"]);
-  // 兩邊都有 12/5 的 #1，各改各的
-  assert.equal((await call(env, "PATCH", "photos/2026-12-05/1", { chat: GUEST, body: { caption: "改了" } })).body.photo.caption, "改了");
+  // 用別的聊天室的照片 id 改不到、刪不到
+  const id = mine.body.photo.id;
+  assert.equal((await call(env, "PATCH", `photos/${id}`, { chat: GUEST, body: { caption: "改了" } })).status, 404);
+  assert.equal((await call(env, "DELETE", `photos/${id}`, { chat: GUEST })).status, 404);
   assert.equal(rows(env, "SELECT caption FROM day_photos WHERE chat_id = ?", FAMILY)[0].caption, "家人的");
-  assert.equal((await call(env, "DELETE", "photos/2026-12-05/1", { chat: GUEST })).status, 200);
-  assert.equal(rows(env, "SELECT * FROM day_photos WHERE chat_id = ?", FAMILY).length, 1);
-  assert.equal((await call(env, "DELETE", "photos/2026-12-05/1", { chat: GUEST })).status, 404);
   assert.equal(env.IMAGES.m.has(`img:${mine.body.photo.full.slice(5)}`), true);
 });
 
