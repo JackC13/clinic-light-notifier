@@ -112,12 +112,16 @@ test("invite: 沒設 INVITE_CODE 就關閉；沒設 ALLOWED_CHAT_IDS 照舊回�
   assert.equal(count(env, "invited_chats"), 0);
 });
 
-test("admin: 只有家人聊天室能列出、移除授權", async (t) => {
-  const env = makeEnv();
+test("admin: 只有管理者本人能列出、移除授權（受邀聊天室裡也不行）", async (t) => {
+  const env = makeEnv({ ADMIN_USER_ID: "U1" });
   assert.match((await send(t, env, "授權列表", { chat: FAMILY })).text, /沒有受邀/);
   await join(t, env);
   for (const text of ["授權列表", "移除授權 1"]) assert.match((await send(t, env, text)).text, /只有管理者/);
   assert.equal(count(env, "invited_chats"), 1);
+  env.ADMIN_USER_ID = "Uboss";      // 家人聊天室裡的其他人
+  for (const text of ["授權列表", "移除授權 1"]) assert.match((await send(t, env, text, { chat: FAMILY })).text, /只有管理者本人/);
+  assert.equal(count(env, "invited_chats"), 1);
+  env.ADMIN_USER_ID = "U1";
 
   assert.match((await send(t, env, "授權列表", { chat: FAMILY })).text, /#1 群組「王家」 …123456｜/);
   assert.match((await send(t, env, "移除授權 9", { chat: FAMILY })).text, /找不到/);

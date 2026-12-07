@@ -256,7 +256,10 @@ function parseBare(text, now) {
   const head = titleTokens[0].replace(/[#\d,、]+$/, "").toLowerCase();
   if (COMMAND_HEADS.has(head) || PRICE_TALK.test(title) || NOTE_TONE.test(title) || EN_CHAT.test(titleTokens[0]) || UNIT_END.test(title)) return null;
   if (/\d/.test(title.replace(/#\S+/g, "")) || /[,，、；;。！!]/.test(title)) return null;
-  if (!titleOk(title) || (parseWhen(title, now) && !day)) return null;
+  // 「rent is 250」「woolworths牛奶 3.5」是在聊價格，不是記帳（要記就寫「花 3.5 牛奶」）
+  if (/\b(?:is|are|was|were|costs?)\b/i.test(title) || /^(?:woolworths|woolies|coles|aldi|costco|iga)[\u4e00-\u9fff]/i.test(title)) return null;
+  // 英文開頭的名稱（today lunch、Sunday roast）照舊算花費
+  if (!titleOk(title) || (!/^[A-Za-z]/.test(title) && parseWhen(title, now) && !day)) return null;
   const t = titleAndCategory(title);
   return t.title ? { cmd: "expAdd", cents, currency: amt.currency, title: t.title, category: t.category, day } : null;
 }

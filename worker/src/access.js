@@ -87,7 +87,7 @@ export async function authList(ctx) {
   return [
     `🔑 受邀聊天室（${results.length}）`,
     "",
-    ...results.map((r) => `${describe(r)}｜${formatWhen(r.added_at, ctx.now)} 加入`),
+    ...results.map((r) => `${describe(r)}｜${formatWhen(r.added_at, ctx.now, ctx.tz)} 加入`),
     "",
     "移除：移除授權 編號",
   ].join("\n");

@@ -3,6 +3,7 @@
 // 設定（wrangler secret）：ANTHROPIC_API_KEY 或 GEMINI_API_KEY（兩個都設時看 AI_PROVIDER）
 // 設定（wrangler.toml [vars]）：AI_PROVIDER = "claude" | "gemini"、CLAUDE_MODEL、GEMINI_MODEL、AI_DAILY_LIMIT
 
+import { DEFAULT_TZ, fromWall } from "./tz.js";
 const DEFAULT_CLAUDE_MODEL = "claude-haiku-4-5-20251001";
 const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
 const MAX_OUTPUT_TOKENS = 1024;
@@ -136,16 +137,16 @@ export function parseAiOutput(raw) {
   return { reply: text.replace(/^```\w*\n?|```$/g, "").trim(), actions: [] };
 }
 
-/** "2026-10-09 08:00"（台北時間）→ epoch ms；格式不對回傳 null */
-export function parseTaipeiTime(s) {
+/** "2026-10-09 08:00"（聊天室時區）→ epoch ms；格式不對回傳 null */
+export function parseLocalTime(s, tz = DEFAULT_TZ) {
   const m = String(s ?? "").match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?$/);
   if (!m) return null;
   const [, y, mo, d, h, mi] = m;
-  const ms = Date.UTC(+y, +mo - 1, +d, h ? +h : 8, mi ? +mi : 0) - 8 * 3600_000;
-  return Number.isFinite(ms) ? ms : null;
+  const ms = Date.UTC(+y, +mo - 1, +d, h ? +h : 8, mi ? +mi : 0);
+  return Number.isFinite(ms) ? fromWall(ms, tz) : null;
 }
 
-export function buildSystemPrompt({ nowText, notes, reminders, trackings, history = "", direct = false }) {
+export function buildSystemPrompt({ nowText, notes, reminders, trackings, history = "", direct = false, zone = "台北" }) {
   return [
     "你是這個 LINE 家庭群組的辦事小弟，大家叫你「小弟」「辦事小弟」或「小幫手」。",
     "個性：Z 世代、做事很專心、講話直率不囉嗦。交代的事就確實辦好，辦完簡單回報，不邀功也不客套。",
@@ -160,7 +161,7 @@ export function buildSystemPrompt({ nowText, notes, reminders, trackings, histor
     "醫療、用藥相關問題可以提供一般資訊，但要提醒以醫師、藥師的指示為準。",
     "不知道或不確定的事（例如即時新聞、天氣、營業時間）要直說你無法查即時資訊，不要編造。",
     "",
-    `現在時間（台北）：${nowText}`,
+    `現在時間（${zone}）：${nowText}`,
     "",
     "群組目前的資料（回答「還要買什麼」「明天要帶什麼」這類問題時參考）：",
     `【記事】${notes || "（沒有）"}`,
@@ -185,7 +186,7 @@ export function buildSystemPrompt({ nowText, notes, reminders, trackings, histor
     "actions 可以放：",
     '  {"type":"note","category":"bring","text":"健保卡","at":"2026-10-09 08:00"}  （at 可省略；有日期才填，會在那時提醒）',
     '  {"type":"remind","text":"繳停車費","at":"2026-10-09 18:00"}',
-    "時間格式一律是台北時間的 YYYY-MM-DD HH:mm；使用者只說日期沒說時間就用 08:00。",
+    "時間格式一律是上面「現在時間」那個時區的 YYYY-MM-DD HH:mm；使用者只說日期沒說時間就用 08:00。",
     "做了動作時，reply 裡簡短說明你記了什麼即可（系統會另外附上確認）。",
   ].join("\n");
 }

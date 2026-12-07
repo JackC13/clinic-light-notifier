@@ -6,6 +6,8 @@
 
 import { textMsg, quickPostback, quickText, quickUri, quickDatetime, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
 import { dateOpts, parsePickedDate } from "./picker.js";
+import { dayIn, dayStartIn, parseZone, zoneName, zoneNote } from "./tz.js";
+import { formatWhen } from "./when.js";
 import { memberName, logHistory } from "./history.js";
 import { insertNumbered, refWhere } from "./seq.js";
 import { appLink } from "./appauth.js";
@@ -18,9 +20,10 @@ const DEFAULT_INVITED_PHOTOS = 10;
 const CAROUSEL_PAGE = 10;
 const WEEK = "日一二三四五六";
 
-const dayLabel = (day, now) => {
+const dayLabel = (day, { now, tz }) => {
   const dow = WEEK[new Date(`${day}T00:00:00Z`).getUTCDay()];
-  const rel = day === taipeiDay(now) ? "今天 " : day === addDays(taipeiDay(now), -1) ? "昨天 " : "";
+  const today = dayIn(now, tz);
+  const rel = day === today ? "今天 " : day === addDays(today, -1) ? "昨天 " : "";
   return `${rel}${fmtDay(day, now)}（${dow}）`;
 };
 
@@ -48,23 +51,23 @@ const userName = (ctx, userId) => (userId ? memberName(ctx.env, ctx.chatId, user
 
 /** 記一筆花費，回傳 { id（內部）, num（這個聊天室的編號）, line }（line 是「💰 已記 #12 …」） */
 export async function addExpense(ctx, { cents, title, category, day, currency }) {
-  const spentOn = day ?? taipeiDay(ctx.now);
+  const spentOn = day ?? dayIn(ctx.now, ctx.tz);
   const [cur, name] = await Promise.all([currencyOf(ctx), userName(ctx, ctx.userId)]);
-  // 跟聊天室幣別相同（或沒寫）就不用另外存
-  const own = currency && currency !== cur ? currency : null;
+  // 記下當時的幣別：之後改「幣別」不會改到以前的金額
+  const own = currency || cur || null;
   const { id, num } = await insertNumbered(ctx.env.DB, "expenses", ctx.chatId, {
     user_id: ctx.userId || null, cents, title, category, spent_on: spentOn, created_at: ctx.now, currency: own,
   });
-  const money = fmtMoney(cents, own ?? cur);
+  const money = fmtMoney(cents, own);
   await logHistory(ctx, [{ kind: "expense", action: "add", ref_id: id, text: `${title} ${money}（${expCat(category).name}）` }]);
-  return { id, num, line: `💰 已記 #${num} ${title} ${money}（${expCat(category).name}｜${name}｜${fmtDay(spentOn, ctx.now)}）` };
+  return { id, num, line: `💰 已記 #${num} ${title} ${money}（${expCat(category).name}｜${name}｜${fmtDay(spentOn, ctx.now)}${zoneNote(ctx.tz)}）` };
 }
 
 export async function expAdd(cmd, ctx) {
   const { id, line } = await addExpense(ctx, cmd);
   return textMsg(line, [
     quickPostback("↩️ 撤銷", { a: "expundo", id }, "撤銷"),
-    quickDatetime("📅 改日期", { a: "expday", id }, dateOpts(ctx.now)),
+    quickDatetime("📅 改日期", { a: "expday", id }, dateOpts(ctx.now, ctx.tz)),
     quickText("💰 本月花費", "花費"),
     quickText("📷 存單據", "照片"),
   ]);
@@ -76,7 +79,7 @@ export async function expSetDay(d, params, ctx) {
   if (!row) return "這筆花費已經刪除了";
   const day = parsePickedDate(params);
   if (!day) return "❌ 沒有收到日期，請再選一次";
-  if (day > taipeiDay(ctx.now)) return "❌ 不能選未來的日期";
+  if (day > dayIn(ctx.now, ctx.tz)) return "❌ 不能選未來的日期";
   return expEdit({ ref: { id: row.id }, day }, ctx);
 }
 
@@ -103,7 +106,7 @@ export async function expEdit(cmd, ctx) {
   const title = cmd.title ?? row.title;
   const category = cmd.category ?? row.category;
   const spentOn = cmd.day ?? row.spent_on;
-  const own = cmd.currency === undefined ? row.currency : cmd.currency && cmd.currency !== cur ? cmd.currency : null;
+  const own = cmd.currency === undefined ? row.currency : cmd.currency || cur || null;
   await ctx.env.DB.prepare("UPDATE expenses SET cents = ?, title = ?, category = ?, spent_on = ?, currency = ? WHERE id = ? AND chat_id = ?")
     .bind(cents, title, category, spentOn, own, row.id, ctx.chatId).run();
   const show = (t, c, k, d, o) => `${t} ${fmtMoney(c, o || cur)}（${expCat(k).name}｜${fmtDay(d, ctx.now)}）`;
@@ -111,7 +114,7 @@ export async function expEdit(cmd, ctx) {
   const after = show(title, cents, category, spentOn, own);
   await logHistory(ctx, [{ kind: "expense", action: "edit", ref_id: row.id, text: `${before} → ${after}` }]);
   return textMsg(`✏️ 已修改 #${row.num}\n${before}\n→ ${after}`, [
-    quickDatetime("📅 改日期", { a: "expday", id: row.id }, dateOpts(ctx.now)),
+    quickDatetime("📅 改日期", { a: "expday", id: row.id }, dateOpts(ctx.now, ctx.tz)),
     quickText("💰 本月花費", "花費"),
   ]);
 }
@@ -123,18 +126,41 @@ export async function currencyCmd(cmd, ctx) {
     return cur ? `💱 這個聊天室的幣別：${cur}（金額顯示成 ${fmtMoney(12345, cur)}）\n換幣別：幣別 TWD　/　清除：幣別 清除`
       : "💱 還沒設定幣別，金額只顯示 $（不換算）。\n設定：幣別 AUD　/　幣別 TWD";
   }
+  // 舊資料沒存幣別的（以前＝跟著聊天室）：換幣別前先固定成原本的幣別
+  const old = await currencyOf(ctx);
+  if (old && old !== cmd.code) {
+    await db.prepare("UPDATE expenses SET currency = ? WHERE chat_id = ? AND currency IS NULL").bind(old, ctx.chatId).run();
+  }
   await db.prepare("INSERT INTO chat_settings (chat_id, currency) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET currency = excluded.currency")
     .bind(ctx.chatId, cmd.code || null).run();
   ctx.currency = cmd.code || null;
-  return cmd.code ? `💱 幣別設為 ${cmd.code}，之後顯示成 ${fmtMoney(12345, cmd.code)}（以前記的金額不換算，只是換顯示符號）`
-    : "💱 已清除幣別，金額只顯示 $";
+  const kept = old ? `以前記的維持 ${old}` : "以前沒標幣別的金額會一起顯示成這個幣別";
+  return cmd.code ? `💱 幣別設為 ${cmd.code}，之後顯示成 ${fmtMoney(12345, cmd.code)}（只影響新記的帳；${old === cmd.code ? "幣別沒有變" : kept}）`
+    : `💱 已清除幣別，之後新記的金額只顯示 $${old ? `（以前記的維持 ${old}）` : ""}`;
+}
+
+/** 「時區」「時區 雪梨」：提醒、日期、小程式都用這個時區 */
+export async function timezoneCmd({ input }, ctx) {
+  const nowText = (tz) => formatWhen(ctx.now, ctx.now, tz).replace(/^今天 /, "");
+  const usage = "換時區：時區 雪梨／時區 Australia/Sydney／時區 台北";
+  if (!input) return `🕒 這個聊天室的時區：${zoneName(ctx.tz)}（現在 ${nowText(ctx.tz)}）\n${usage}`;
+  const tz = parseZone(input);
+  if (!tz) return `❌ 看不懂時區「${input.slice(0, 30)}」\n${usage}`;
+  try {
+    await ctx.env.DB.prepare("INSERT INTO chat_settings (chat_id, timezone) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET timezone = excluded.timezone")
+      .bind(ctx.chatId, tz).run();
+  } catch (e) {
+    console.error("時區儲存失敗:", e);
+    return "❌ 沒有存成功（管理者需要先跑資料庫更新 0016_chat_timezone）";
+  }
+  return `🕒 時區設為 ${zoneName(tz)}，現在是 ${nowText(tz)}\n之後的提醒和日期都用這個時區。已經設好的提醒在原本的時刻響，輸入「提醒列表」看當地時間。`;
 }
 
 export const expHelp = () => textMsg(EXPENSE_HELP, [quickText("💰 本月花費", "花費"), quickText("📷 存單據", "照片"), quickText("☰ 選單", "選單")]);
 
 /** 這個月的總額（選單上的小標籤）；還沒跑 migration 時回傳 null */
 export async function monthTotal(ctx) {
-  const today = taipeiDay(ctx.now);
+  const today = dayIn(ctx.now, ctx.tz);
   try {
     const { results } = await ctx.env.DB.prepare("SELECT currency, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ? GROUP BY currency")
       .bind(ctx.chatId, `${today.slice(0, 7)}-01`, `${today.slice(0, 7)}-31`).all();
@@ -154,7 +180,7 @@ export async function expQuery(cmd, ctx) {
   if (cmd.category) { where.push("category = ?"); args.push(cmd.category); }
   const W = where.join(" AND ");
   const catName = cmd.category ? expCat(cmd.category) : null;
-  const head = `${catName ? `${catName.icon} ${catName.name} ` : ""}${cmd.label}`;
+  const head = `${catName ? `${catName.icon} ${catName.name} ` : ""}${cmd.label}${zoneNote(ctx.tz)}`;
 
   const [sumRows, byCatRows, byUserRows, recent, photos] = await Promise.all([
     db.prepare(`SELECT currency, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency`).bind(...args).all(),
@@ -181,7 +207,7 @@ export async function expQuery(cmd, ctx) {
 
   const reportLink = await appLink(ctx.env, ctx.chatId, "report", ctx.now);
   const quick = cmd.day
-    ? [quickText("📷 看這天的照片", `照片 ${cmd.day === taipeiDay(ctx.now) ? "今天" : fmtDay(cmd.day, ctx.now)}`), quickText("💰 本月花費", "花費")]
+    ? [quickText("📷 看這天的照片", `照片 ${cmd.day === dayIn(ctx.now, ctx.tz) ? "今天" : fmtDay(cmd.day, ctx.now)}`), quickText("💰 本月花費", "花費")]
     : [quickText("上個月", "花費 上個月"), quickText("本週", "花費 本週"), quickText("📷 單據", "照片"), quickText("花費說明", "花費 說明")];
 
   if (reportLink) quick.unshift(quickUri("📊 看月報", reportLink));
@@ -232,7 +258,7 @@ const countDay = async (ctx, day) =>
 
 /** 今天（台北時間）這個聊天室已經存了幾張 */
 async function savedToday(ctx) {
-  const start = Date.parse(`${taipeiDay(ctx.now)}T00:00:00+08:00`);
+  const start = dayStartIn(dayIn(ctx.now, ctx.tz), ctx.tz);
   return (await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM day_photos WHERE chat_id = ? AND created_at >= ?").bind(ctx.chatId, start).first()).n;
 }
 
@@ -267,7 +293,7 @@ export async function insertPhotoRow(ctx, day, key, caption = null) {
   }
   // 受邀聊天室一次傳很多張時，前面的檢查會一起通過：照編號排序，超過今天額度的退掉
   if (ctx.invited) {
-    const start = Date.parse(`${taipeiDay(ctx.now)}T00:00:00+08:00`);
+    const start = dayStartIn(dayIn(ctx.now, ctx.tz), ctx.tz);
     const rank = (await db.prepare("SELECT COUNT(*) AS n FROM day_photos WHERE chat_id = ? AND created_at >= ? AND id <= ?").bind(ctx.chatId, start, id).first()).n;
     if (rank > invitedPhotoLimit(ctx.env)) {
       await db.prepare("DELETE FROM day_photos WHERE id = ?").bind(id).run();
@@ -289,27 +315,27 @@ export const countDayPhotos = countDay;
 export async function dayPhotoAsk(cmd, ctx) {
   if (!ctx.env.IMAGES) return "❌ 照片功能尚未設定（wrangler.toml 缺少 IMAGES 的 KV 設定）";
   if (!ctx.userId) return "❌ 抓不到你的 LINE 帳號，無法存照片";
-  const day = cmd.day ?? taipeiDay(ctx.now);
+  const day = cmd.day ?? dayIn(ctx.now, ctx.tz);
   const n = await countDay(ctx, day);
-  if (n >= MAX_PHOTOS_PER_DAY) return `📷 ${dayLabel(day, ctx.now)} 已經 ${n} 張了（每天最多 ${MAX_PHOTOS_PER_DAY} 張）。要存到別天：存照片 12/5`;
+  if (n >= MAX_PHOTOS_PER_DAY) return `📷 ${dayLabel(day, ctx)} 已經 ${n} 張了（每天最多 ${MAX_PHOTOS_PER_DAY} 張）。要存到別天：存照片 12/5`;
   const db = ctx.env.DB;
   await db.batch([
     db.prepare("INSERT OR REPLACE INTO pending_day_photo (chat_id, user_id, day, expires_at) VALUES (?, ?, ?, ?)").bind(ctx.chatId, ctx.userId, day, ctx.now + PHOTO_TTL),
     db.prepare("DELETE FROM pending_photo WHERE chat_id = ? AND user_id = ?").bind(ctx.chatId, ctx.userId),   // 附圖給記事的等待取消
   ]);
   return textMsg([
-    `📷 接下來 5 分鐘，你傳的照片都會存到 ${dayLabel(day, ctx.now)}`,
+    `📷 接下來 5 分鐘，你傳的照片都會存到 ${dayLabel(day, ctx)}`,
     `（目前 ${n} 張，每天最多 ${MAX_PHOTOS_PER_DAY} 張）`,
     "價目牌、帳單、截圖都可以；一次傳好幾張也行，別人傳的不會收。",
     "存好後可以：照片備註 超市收據",
-  ].join("\n"), [quickCamera(), quickCameraRoll(), quickDatetime("📅 存到別天", { a: "dpday" }, dateOpts(ctx.now))]);
+  ].join("\n"), [quickCamera(), quickCameraRoll(), quickDatetime("📅 存到別天", { a: "dpday" }, dateOpts(ctx.now, ctx.tz))]);
 }
 
 /** 「📅 存到別天」選好日期：改成存到那一天（日期不能是未來） */
 export function dayPhotoPicked(params, ctx) {
   const day = parsePickedDate(params);
   if (!day) return "❌ 沒有收到日期，請再選一次";
-  if (day > taipeiDay(ctx.now)) return "❌ 不能選未來的日期";
+  if (day > dayIn(ctx.now, ctx.tz)) return "❌ 不能選未來的日期";
   return dayPhotoAsk({ day }, ctx);
 }
 
@@ -324,7 +350,7 @@ export async function dayPhotoOnImage(cmd, ctx) {
   if (!p || p.expires_at < ctx.now) return undefined;
   if (!ctx.env.IMAGES) return "❌ 照片功能尚未設定（wrangler.toml 缺少 IMAGES 的 KV 設定）";
 
-  const label = dayLabel(p.day, ctx.now);
+  const label = dayLabel(p.day, ctx);
   const full = `📷 ${label} 已經 ${MAX_PHOTOS_PER_DAY} 張了（每天最多 ${MAX_PHOTOS_PER_DAY} 張）。要存到別天：存照片 12/5`;
   if ((await countDay(ctx, p.day)) >= MAX_PHOTOS_PER_DAY) return full;
   if (ctx.invited && (await savedToday(ctx)) >= invitedPhotoLimit(ctx.env)) {
@@ -369,7 +395,7 @@ export async function dayPhotoCaption(cmd, ctx) {
   let row;
   if (cmd.n != null) {
     row = await findPhoto(ctx, cmd.day, cmd.n);
-    if (!row) return `${dayLabel(cmd.day, ctx.now)} 沒有第 ${cmd.n} 張照片，輸入「照片 ${fmtDay(cmd.day, ctx.now)}」查看`;
+    if (!row) return `${dayLabel(cmd.day, ctx)} 沒有第 ${cmd.n} 張照片，輸入「照片 ${fmtDay(cmd.day, ctx.now)}」查看`;
   } else {
     row = ctx.userId ? await db.prepare("SELECT * FROM day_photos WHERE chat_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1").bind(ctx.chatId, ctx.userId).first() : null;
     if (cmd.orUsage && (!row || ctx.now - row.created_at > RECENT_CAPTION_MS)) {
@@ -378,7 +404,7 @@ export async function dayPhotoCaption(cmd, ctx) {
     if (!row) return "你還沒有存過照片。先說「照片」再傳照片吧";
   }
   await db.prepare("UPDATE day_photos SET caption = ? WHERE id = ?").bind(cmd.text, row.id).run();
-  return textMsg(`📝 已備註 ${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張：${cmd.text}`, [
+  return textMsg(`📝 已備註 ${dayLabel(row.day, ctx)} 第 ${row.seq} 張：${cmd.text}`, [
     quickText("🖼 看這天", `照片 ${fmtDay(row.day, ctx.now)}`),
   ]);
 }
@@ -387,26 +413,26 @@ export async function dayPhotoCaption(cmd, ctx) {
 export async function removePhoto(ctx, row) {
   await deleteKeys(ctx.env, [row.image_key]);
   await ctx.env.DB.prepare("DELETE FROM day_photos WHERE id = ? AND chat_id = ?").bind(row.id, ctx.chatId).run();
-  await logHistory(ctx, [{ kind: "photo", action: "delete", ref_id: row.id, text: `${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張${row.caption ? `（${row.caption}）` : ""}` }]);
-  return `🗑 已刪除 ${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張照片`;
+  await logHistory(ctx, [{ kind: "photo", action: "delete", ref_id: row.id, text: `${dayLabel(row.day, ctx)} 第 ${row.seq} 張${row.caption ? `（${row.caption}）` : ""}` }]);
+  return `🗑 已刪除 ${dayLabel(row.day, ctx)} 第 ${row.seq} 張照片`;
 }
 
 export async function dayPhotoDelete(cmd, ctx) {
   const row = await findPhoto(ctx, cmd.day, cmd.n);
-  if (!row) return `${dayLabel(cmd.day, ctx.now)} 沒有第 ${cmd.n} 張照片`;
+  if (!row) return `${dayLabel(cmd.day, ctx)} 沒有第 ${cmd.n} 張照片`;
   return removePhoto(ctx, row);
 }
 
 function photoMessages(ctx, row) {
   return [
-    `🖼 ${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張${row.caption ? `：${row.caption}` : ""}`,
+    `🖼 ${dayLabel(row.day, ctx)} 第 ${row.seq} 張${row.caption ? `：${row.caption}` : ""}`,
     imageMsg(imgUrl(ctx, row.image_key), imgUrl(ctx, row.image_key, true)),
   ];
 }
 
 export async function dayPhotoShow(cmd, ctx) {
   const row = await findPhoto(ctx, cmd.day, cmd.n);
-  return row ? photoMessages(ctx, row) : `${dayLabel(cmd.day, ctx.now)} 沒有第 ${cmd.n} 張照片`;
+  return row ? photoMessages(ctx, row) : `${dayLabel(cmd.day, ctx)} 沒有第 ${cmd.n} 張照片`;
 }
 
 /** 輪播上「看圖」按鈕 */
@@ -419,7 +445,7 @@ export async function dayPhotoById(id, ctx) {
 export async function dayPhotoList(cmd, ctx) {
   const db = ctx.env.DB;
   const cur = await currencyOf(ctx);
-  const label = dayLabel(cmd.day, ctx.now);
+  const label = dayLabel(cmd.day, ctx);
   const [photos, spent] = await Promise.all([
     db.prepare("SELECT * FROM day_photos WHERE chat_id = ? AND day = ? ORDER BY seq").bind(ctx.chatId, cmd.day).all(),
     db.prepare("SELECT * FROM expenses WHERE chat_id = ? AND spent_on = ? ORDER BY id").bind(ctx.chatId, cmd.day).all(),

@@ -2,15 +2,16 @@
 //   fetch     : 接收 LINE webhook，處理群組指令與按鈕
 //   scheduled : 每分鐘檢查到期的追蹤，抓燈號、推播
 
-import { parseCommand, parseBulkDone, HELP, NOTE_HELP, NOTE_CATEGORIES, AI_HELP } from "./commands.js";
+import { parseCommand, parseBulkDone, fixZhuyin, HELP, NOTE_HELP, NOTE_CATEGORIES, AI_HELP } from "./commands.js";
 import { verifySignature, reply, push, textMsg, quickPostback, quickText, quickDatetime, getContent, imageMsg, quickCamera, quickCameraRoll, showLoading, getQuota } from "./line.js";
-import { aiProvider, chat, parseAiOutput, parseTaipeiTime, buildSystemPrompt, transcribe, toBase64 } from "./ai.js";
+import { aiProvider, chat, parseAiOutput, parseLocalTime, buildSystemPrompt, transcribe, toBase64 } from "./ai.js";
 import {
   HOSPITALS, AMPM, hospitalName, currentAmpm, fetchTable, fetchDetail, diagnose, parseDetailUrl, detailUrl, baseUrl,
 } from "./ntuh.js";
 import { loadConfig, onReading, onFailure, onDetail, isExpired, title, keepIfWaiting, CHECKIN_NOTE } from "./monitor.js";
 import { formatWhen, parseWhen } from "./when.js";
 import { datetimeOpts, parsePickedDatetime } from "./picker.js";
+import { chatTimezone, dayIn, zoneName, zoneNote } from "./tz.js";
 import { logHistory, memberName, historyReply, recentHistoryText } from "./history.js";
 import {
   familyChats, isInvited, invitedPush, invitedAiLimit, parseInvite, isRightCode, tryJoin,
@@ -18,7 +19,7 @@ import {
 } from "./access.js";
 import {
   expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
-  dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos, expSetDay, dayPhotoPicked,
+  dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos, expSetDay, dayPhotoPicked, timezoneCmd,
 } from "./ledger.js";
 import { announcePreview, announceAnswer, isAdmin, ANNOUNCE_TTL } from "./announce.js";
 import { userReport, reportList, reportError, cleanupReports } from "./report.js";
@@ -26,7 +27,7 @@ import { insertNumbered, refWhere } from "./seq.js";
 import { appConfigured, appLink } from "./appauth.js";
 import { appHtml } from "./appui.js";
 import { handleAppApi } from "./appapi.js";
-import { MAX_NOTES_PER_CHAT, catOf, noteLabel, noteHist, deleteImages } from "./notes.js";
+import { MAX_NOTES_PER_CHAT, catOf, noteLabel, noteHist, deleteImages, cleanupNoteUndo } from "./notes.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
@@ -98,6 +99,7 @@ async function handleEvent(event, env, origin, exec) {
   if (await seenEvent(env, event)) return;
 
   let cmd = null;
+  const tz = await chatTimezone(env, chatId);
   if (event.type === "message" && event.message?.type === "text") {
     const m = event.message;
     // @機器人：把提及的文字拿掉，整句交給 AI
@@ -107,9 +109,9 @@ async function handleEvent(event, env, origin, exec) {
         .filter((x) => x.isSelf)
         .sort((a, b) => b.index - a.index)
         .reduce((t, x) => t.slice(0, x.index) + t.slice(x.index + x.length), m.text);
-      cmd = parseBulkDone(stripped) ?? { cmd: "ai", text: stripped.trim() };
+      cmd = parseBulkDone(fixZhuyin(stripped)) ?? { cmd: "ai", text: stripped.trim() };
     } else {
-      cmd = parseCommand(m.text);
+      cmd = parseCommand(m.text, Date.now(), tz);
       // 「公告」只有管理者能用；別人打的當作一般文字（不透露有這個指令）
       if (cmd?.cmd === "announce" && !isAdmin(env, src.userId)) cmd = null;
       // 規則認不出、但看起來像要記的事：請 AI 判斷（群組、一對一都做；引用訊息的交給小弟）
@@ -153,7 +155,7 @@ async function handleEvent(event, env, origin, exec) {
   if (!cmd) return;
 
   const ctx = { env, origin, chatId, userId: src.userId ?? "", isDirect: src.type === "user", now: Date.now(), tables: new Map(), exec,
-    invited, canPush: !invited || invitedPush(env) };
+    invited, canPush: !invited || invitedPush(env), tz };
   let out;
   try {
     out = await runCommand(cmd, ctx);
@@ -194,10 +196,14 @@ function needsPush(cmd) {
 
 async function runCommand(cmd, ctx) {
   if (!ctx.canPush && needsPush(cmd)) return PUSH_OFF;
-  if (ctx.invited && (cmd.cmd === "authList" || cmd.cmd === "authRemove")) return "🔒 這個指令只有管理者的聊天室可以用";
+  // 授權名單、回報列表看得到別的聊天室：只有管理者本人（受邀聊天室裡也不給看）
+  if (["authList", "authRemove", "reportList"].includes(cmd.cmd) && (ctx.invited || !isAdmin(ctx.env, ctx.userId))) {
+    return ctx.env.ADMIN_USER_ID ? "🔒 這個指令只有管理者本人可以用" : "🔒 這個指令只有管理者可以用（還沒設定 ADMIN_USER_ID）";
+  }
   switch (cmd.cmd) {
     case "report": return userReport(ctx, cmd.text, await memberName(ctx.env, ctx.chatId, ctx.userId));
-    case "reportList": return ctx.invited ? "🔒 這個指令只有管理者的聊天室可以用" : reportList(ctx);
+    case "reportList": return reportList(ctx);
+    case "timezone": return timezoneCmd(cmd, ctx);
     case "authList": return authList(ctx);
     case "authRemove": return authRemove(cmd.id, ctx);
     case "announce": return announcePreview(cmd.text, ctx);
@@ -823,20 +829,20 @@ async function noteAdd(cmd, ctx) {
     if (!ctx.canPush) {
       head += `\n${PUSH_OFF}`;
     } else if (cmd.remindAt <= ctx.now + 30_000) {
-      head += `\n（${formatWhen(cmd.remindAt, ctx.now)} 已經過了，沒有設提醒）`;
+      head += `\n（${formatWhen(cmd.remindAt, ctx.now, ctx.tz)} 已經過了，沒有設提醒）`;
     } else {
       const rem = await insertNumbered(db, "reminders", ctx.chatId, {
         text: parts.join("｜"), due_at: cmd.remindAt, note_ids: ids.join(","), created_by: ctx.userId, created_at: ctx.now,
       });
-      head += `\n⏰ ${formatWhen(cmd.remindAt, ctx.now)} 提醒`;
-      remindQuick = quickDatetime("⏰ 改時間", { a: "rtime", id: rem.id }, datetimeOpts(ctx.now));
+      head += `\n⏰ ${formatWhen(cmd.remindAt, ctx.now, ctx.tz)}${zoneNote(ctx.tz)} 提醒`;
+      remindQuick = quickDatetime("⏰ 改時間", { a: "rtime", id: rem.id }, datetimeOpts(ctx.now, ctx.tz));
     }
   }
   // 「買菜 250」這種記事結尾帶金額：多半想記花費，記事照記，但提醒一下怎麼記花費
   const priced = entries.map((e) => e.text.match(/^(.*?)\s+(\d+(?:\.\d{1,2})?)\s*(?:元|塊)?$/)).find(Boolean);
   if (priced && !cmd.viaAi) head += `\n💡 這是記事。要記花費請打：花 ${priced[2]} ${priced[1].replace(/^買/, "")}`;
   // 沒設到提醒的記事：給一個「⏰ 設提醒」選擇器（之後才想到要提醒也行）
-  if (!remindQuick && ctx.canPush) remindQuick = quickDatetime("⏰ 設提醒", { a: "nrem", ids: ids.slice(0, 8) }, datetimeOpts(ctx.now));
+  if (!remindQuick && ctx.canPush) remindQuick = quickDatetime("⏰ 設提醒", { a: "nrem", ids: ids.slice(0, 8), k: pickKey() }, datetimeOpts(ctx.now, ctx.tz));
   // 附圖按鈕：一次記多項時，每項各一個（快速回覆最多 13 個）
   const photoQuick = ids.slice(0, 8).map((id, i) =>
     quickPostback(ids.length > 1 ? `📷 ${entries[i].text}` : "📷 附圖", { a: "photo", id }, `附圖給「${entries[i].text}」`));
@@ -1018,9 +1024,9 @@ async function capture(cmd, ctx) {
   let counted = false;
   try {
     if (ctx.invited ? (counted = !(await aiQuota(ctx))) : await captureQuota(ctx)) {
-      const system = buildCapturePrompt(ctx.now);
+      const system = buildCapturePrompt(ctx.now, ctx.tz);
       const raw = await chat(ctx.env, system, [{ role: "user", content: cmd.text }], [], captureOptions(ctx.env));
-      found = parseCapture(raw);
+      found = parseCapture(raw, ctx.tz);
     }
   } catch (e) {
     console.error("口語記事（capture/Gemini）失敗:", e);
@@ -1069,7 +1075,7 @@ async function onVoice(cmd, ctx) {
   text = text.replace(/[。．.]+$/, "").trim();
   if (!text) return say("🎤 聽不清楚，再說一次？");
 
-  let next = parseCommand(text, ctx.now);
+  let next = parseCommand(text, ctx.now, ctx.tz);
   if (ctx.isDirect) next ??= { cmd: "ai", text };
   else if (mode !== "all" && next?.cmd !== "ai" && !next?.called) return null;   // 群組：沒叫小弟就當沒聽到
   if (!next || next.cmd === "audio" || next.cmd === "number") return null;
@@ -1151,9 +1157,10 @@ async function aiChat(cmd, ctx) {
       .bind(ctx.chatId, ctx.now - AI_HISTORY_TTL, AI_HISTORY_TURNS).all(),
   ]);
   const system = buildSystemPrompt({
-    nowText: formatWhen(ctx.now, ctx.now).replace(/^今天 /, "") + `（${new Date(ctx.now + 8 * 3600_000).getUTCFullYear()} 年）`,
+    nowText: formatWhen(ctx.now, ctx.now, ctx.tz).replace(/^今天 /, "") + `（${dayIn(ctx.now, ctx.tz).slice(0, 4)} 年）`,
+    zone: zoneName(ctx.tz),
     notes: notes.map((n) => `#${n.num} ${catOf(n.category).name}：${n.text}`).join("；"),
-    reminders: rems.map((r) => `#${r.num} ${formatWhen(r.due_at, ctx.now)} ${r.text}`).join("；"),
+    reminders: rems.map((r) => `#${r.num} ${formatWhen(r.due_at, ctx.now, ctx.tz)} ${r.text}`).join("；"),
     trackings: tracks.map((t) => `${title(t)} ${t.my_number} 號，目前 ${t.last_number ?? "未開始"}`).join("；"),
     history: await recentHistoryText(ctx),
     direct: ctx.isDirect,
@@ -1183,16 +1190,16 @@ async function aiChat(cmd, ctx) {
         noteIds.push(id);
         await logHistory(ctx, noteHist("add", [{ id, category, text }]));
         let line = `📝 ${catOf(category).icon} ${catOf(category).name}：${text}（#${num}）`;
-        const at = parseTaipeiTime(a.at);
+        const at = parseLocalTime(a.at, ctx.tz);
         if (at && !ctx.canPush) pushRefused = true;
         else if (at && at > ctx.now + 30_000) {
           await insertNumbered(db, "reminders", ctx.chatId, {
             text: `${catOf(category).icon} ${catOf(category).name}：${text}`, due_at: at, note_ids: String(id), created_by: ctx.userId, created_at: ctx.now,
           });
-          line += ` ⏰ ${formatWhen(at, ctx.now)}`;
+          line += ` ⏰ ${formatWhen(at, ctx.now, ctx.tz)}`;
         } else if (String(a.at ?? "").trim()) {
           // AI 給了時間但解析不了或已經過了：不能悄悄略過，要讓大家知道沒有設提醒
-          line += at ? `\n⚠️ ${formatWhen(at, ctx.now)} 已經過了，沒有設提醒` : `\n⚠️ 看不懂提醒時間「${String(a.at).slice(0, 20)}」，沒有設提醒`;
+          line += at ? `\n⚠️ ${formatWhen(at, ctx.now, ctx.tz)} 已經過了，沒有設提醒` : `\n⚠️ 看不懂提醒時間「${String(a.at).slice(0, 20)}」，沒有設提醒`;
         }
         done.push(line);
       } else if (a?.type === "remind" && a.text) {
@@ -1200,15 +1207,15 @@ async function aiChat(cmd, ctx) {
           pushRefused = true;
           continue;
         }
-        const at = parseTaipeiTime(a.at);
+        const at = parseLocalTime(a.at, ctx.tz);
         if (!at || at <= ctx.now + 30_000) {
-          done.push(at ? `⚠️ ${formatWhen(at, ctx.now)} 已經過了，沒有設「${String(a.text).slice(0, 30)}」的提醒（請說明天或加上日期）`
+          done.push(at ? `⚠️ ${formatWhen(at, ctx.now, ctx.tz)} 已經過了，沒有設「${String(a.text).slice(0, 30)}」的提醒（請說明天或加上日期）`
             : `⚠️ 看不懂提醒時間，沒有設「${String(a.text).slice(0, 30)}」的提醒（請說明確的日期時間）`);
           continue;
         }
         const text = String(a.text).slice(0, 60);
         const r = await insertNumbered(db, "reminders", ctx.chatId, { text, due_at: at, note_ids: null, created_by: ctx.userId, created_at: ctx.now });
-        done.push(`⏰ ${formatWhen(at, ctx.now)}：${text}（提醒 #${r.num}）`);
+        done.push(`⏰ ${formatWhen(at, ctx.now, ctx.tz)}${zoneNote(ctx.tz)}：${text}（提醒 #${r.num}）`);
         quick.push(quickPostback(`取消提醒 #${r.num}`, { a: "rcancel", id: r.id }, `取消提醒 ${r.num}`));
       }
     } catch (e) {
@@ -1239,16 +1246,17 @@ async function remind(cmd, ctx) {
   const db = ctx.env.DB;
   if (cmd.at <= ctx.now + 30_000) {
     return cmd.hasTime
-      ? `❌ ${formatWhen(cmd.at, ctx.now)} 已經過了`
-      : `❌ ${formatWhen(cmd.at, ctx.now)} 已經過了，請加上時間（例：提醒 今天 18:00 ${cmd.text}）`;
+      ? `❌ ${formatWhen(cmd.at, ctx.now, ctx.tz)} 已經過了`
+      : `❌ ${formatWhen(cmd.at, ctx.now, ctx.tz)} 已經過了，請加上時間（例：提醒 今天 18:00 ${cmd.text}）`;
   }
   if (cmd.at > ctx.now + MAX_REMIND_AHEAD) return "❌ 最多只能設一年內的提醒";
   const n = (await db.prepare("SELECT COUNT(*) AS n FROM reminders WHERE chat_id = ?").bind(ctx.chatId).first()).n;
   if (n >= MAX_REMINDERS_PER_CHAT) return `❌ 提醒最多 ${MAX_REMINDERS_PER_CHAT} 筆，請先取消一些`;
   const { id, num } = await insertNumbered(db, "reminders", ctx.chatId, { text: cmd.text, due_at: cmd.at, note_ids: null, created_by: ctx.userId, created_at: ctx.now });
-  return textMsg(`⏰ 好的，${formatWhen(cmd.at, ctx.now)} 提醒：${cmd.text}`, [
+  ctx.createdReminder = id;
+  return textMsg(`⏰ 好的，${formatWhen(cmd.at, ctx.now, ctx.tz)}${zoneNote(ctx.tz)} 提醒：${cmd.text}`, [
     quickPostback("↩️ 取消這個提醒", { a: "rcancel", id }, `取消提醒 ${num}`),
-    quickDatetime("⏰ 改時間", { a: "rtime", id }, datetimeOpts(ctx.now)),
+    quickDatetime("⏰ 改時間", { a: "rtime", id }, datetimeOpts(ctx.now, ctx.tz)),
     quickText("⏰ 提醒列表", "提醒列表"),
   ]);
 }
@@ -1257,26 +1265,59 @@ async function remind(cmd, ctx) {
 function remindAsk(cmd, ctx) {
   const text = cmd.text;
   const quick = [];
-  const add = (label, at) => quick.push(quickPostback(label, { a: "rpick", t: text, at }, `${label} 提醒`));
-  add("明天 8:00", parseWhen("明天 8:00", ctx.now).at);
-  const tonight = parseWhen("今晚 20:00", ctx.now).at;
+  const k = pickKey();   // 同一張卡片只設一次
+  const add = (label, at) => quick.push(quickPostback(label, { a: "rpick", t: text, at, k }, `${label} 提醒`));
+  add("明天 8:00", parseWhen("明天 8:00", ctx.now, 8, 0, ctx.tz).at);
+  const tonight = parseWhen("今晚 20:00", ctx.now, 8, 0, ctx.tz).at;
   if (tonight > ctx.now + 30_000) add("今晚 20:00", tonight);
-  quick.push(quickDatetime("⏰ 選時間", { a: "rpick", t: text }, datetimeOpts(ctx.now)));
-  return textMsg(`⏰ 要什麼時候提醒「${text}」？`, quick);
+  quick.push(quickDatetime("⏰ 選時間", { a: "rpick", t: text, k }, datetimeOpts(ctx.now, ctx.tz)));
+  return textMsg(`⏰ 要什麼時候提醒「${text}」？${zoneNote(ctx.tz)}`, quick);
+}
+
+const pickKey = () => crypto.randomUUID().slice(0, 8);
+const PICK_TTL = 30 * 86400_000;
+
+/**
+ * 選擇器／快速回覆按鈕不重複建立：
+ *   同內容、同時間的提醒已經有了 → 「已經設過了」
+ *   同一張卡片（k）選過同一個時間、那個提醒還在（可能被改過時間）→ 一樣
+ * 時間不對的交給 make 回錯誤訊息；make 成功時會把提醒 id 放在 ctx.createdReminder
+ */
+async function pickOnce(d, at, ctx, findSame, make) {
+  if (at === null || at <= ctx.now + 30_000) return make();
+  const db = ctx.env.DB;
+  const already = (r) => `⏰ 已經設過了 #${r.num}（${formatWhen(r.due_at, ctx.now, ctx.tz)}${zoneNote(ctx.tz)}）\n要改時間請輸入「提醒列表」`;
+  const same = await findSame();
+  if (same) return already(same);
+  if (!d.k) return make();
+  const key = `picked:${ctx.chatId}:${String(d.k).slice(0, 12)}:${at}`;
+  const first = (await db.prepare("INSERT OR IGNORE INTO kv (key, value, updated_at) VALUES (?, '', ?)").bind(key, ctx.now).run()).meta.changes;
+  if (!first) {
+    const id = (await db.prepare("SELECT value FROM kv WHERE key = ?").bind(key).first())?.value;
+    if (!id) return "⏰ 已經設過了，輸入「提醒列表」查看";
+    const r = await db.prepare("SELECT num, due_at FROM reminders WHERE id = ? AND chat_id = ?").bind(Number(id), ctx.chatId).first();
+    if (r) return already(r);
+  }
+  const out = await make();
+  if (ctx.createdReminder) await db.prepare("UPDATE kv SET value = ? WHERE key = ?").bind(String(ctx.createdReminder), key).run();
+  else await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run();
+  return out;
 }
 
 /** 選好時間（快速回覆的 at，或選擇器的 params.datetime）→ 建立提醒 */
 function remindPicked(d, params, ctx) {
   const text = String(d.t ?? "").trim().slice(0, 60);
-  const at = Number.isFinite(d.at) ? d.at : parsePickedDatetime(params);
+  const at = Number.isFinite(d.at) ? d.at : parsePickedDatetime(params, ctx.tz);
   if (!text || at === null) return "❌ 沒有收到時間，請再說一次：提醒 明天 8點 帶傘";
-  return remind({ at, hasTime: true, text }, ctx);
+  return pickOnce(d, at, ctx,
+    () => ctx.env.DB.prepare("SELECT num, due_at FROM reminders WHERE chat_id = ? AND text = ? AND due_at = ?").bind(ctx.chatId, text, at).first(),
+    () => remind({ at, hasTime: true, text }, ctx));
 }
 
 /** 檢查新的提醒時間；有問題回傳訊息字串 */
 function badRemindTime(at, ctx) {
   if (at === null) return "❌ 沒有收到時間，請再選一次";
-  if (at <= ctx.now + 30_000) return `❌ ${formatWhen(at, ctx.now)} 已經過了，請選之後的時間`;
+  if (at <= ctx.now + 30_000) return `❌ ${formatWhen(at, ctx.now, ctx.tz)} 已經過了，請選之後的時間`;
   if (at > ctx.now + MAX_REMIND_AHEAD) return "❌ 最多只能設一年內的提醒";
   return null;
 }
@@ -1286,23 +1327,31 @@ async function remindReschedule(d, params, ctx) {
   const db = ctx.env.DB;
   const r = await db.prepare("SELECT * FROM reminders WHERE id = ? AND chat_id = ?").bind(Number(d.id), ctx.chatId).first();
   if (!r) return "這個提醒已經送出或取消了，輸入「提醒列表」查看現有的提醒";
-  const at = parsePickedDatetime(params);
+  const at = parsePickedDatetime(params, ctx.tz);
   const bad = badRemindTime(at, ctx);
   if (bad) return bad;
   await db.prepare("UPDATE reminders SET due_at = ? WHERE id = ? AND chat_id = ?").bind(at, r.id, ctx.chatId).run();
   const what = r.note_ids ? (await noteSummary(ctx.env, ctx.chatId, r.note_ids)) ?? r.text : r.text;
-  return textMsg(`⏰ 已改成 ${formatWhen(at, ctx.now)} 提醒：${what}\n（原本 ${formatWhen(r.due_at, ctx.now)}）`, [
-    quickDatetime("⏰ 再改時間", { a: "rtime", id: r.id }, datetimeOpts(ctx.now)),
+  return textMsg(`⏰ 已改成 ${formatWhen(at, ctx.now, ctx.tz)}${zoneNote(ctx.tz)} 提醒：${what}\n（原本 ${formatWhen(r.due_at, ctx.now, ctx.tz)}）`, [
+    quickDatetime("⏰ 再改時間", { a: "rtime", id: r.id }, datetimeOpts(ctx.now, ctx.tz)),
     quickPostback("↩️ 取消這個提醒", { a: "rcancel", id: r.id }, `取消提醒 ${r.num}`),
     quickText("⏰ 提醒列表", "提醒列表"),
   ]);
 }
 
 /** 「⏰ 設提醒」：幫剛記下的記事（內部 id）加一個提醒 */
-async function noteRemindPicked(d, params, ctx) {
+function noteRemindPicked(d, params, ctx) {
+  const at = parsePickedDatetime(params, ctx.tz);
+  const ids = (Array.isArray(d.ids) ? d.ids : []).map(Number).filter(Number.isInteger).join(",");
+  return pickOnce(d, at, ctx,
+    () => ctx.env.DB.prepare("SELECT num, due_at FROM reminders WHERE chat_id = ? AND note_ids = ? AND due_at = ?").bind(ctx.chatId, ids, at).first(),
+    () => addNoteReminder(d, params, ctx));
+}
+
+async function addNoteReminder(d, params, ctx) {
   const db = ctx.env.DB;
   const ids = (Array.isArray(d.ids) ? d.ids : []).map(Number).filter(Number.isInteger).slice(0, 20);
-  const at = parsePickedDatetime(params);
+  const at = parsePickedDatetime(params, ctx.tz);
   const bad = badRemindTime(at, ctx);
   if (bad) return bad;
   const marks = ids.map(() => "?").join(",");
@@ -1315,9 +1364,10 @@ async function noteRemindPicked(d, params, ctx) {
   if (n >= MAX_REMINDERS_PER_CHAT) return `❌ 提醒最多 ${MAX_REMINDERS_PER_CHAT} 筆，請先取消一些`;
   const text = (await noteSummary(ctx.env, ctx.chatId, live.join(","))) ?? "記事";
   const { id, num } = await insertNumbered(db, "reminders", ctx.chatId, { text, due_at: at, note_ids: live.join(","), created_by: ctx.userId, created_at: ctx.now });
-  return textMsg(`⏰ 好的，${formatWhen(at, ctx.now)} 提醒：${text}`, [
+  ctx.createdReminder = id;
+  return textMsg(`⏰ 好的，${formatWhen(at, ctx.now, ctx.tz)}${zoneNote(ctx.tz)} 提醒：${text}`, [
     quickPostback("↩️ 取消這個提醒", { a: "rcancel", id }, `取消提醒 ${num}`),
-    quickDatetime("⏰ 改時間", { a: "rtime", id }, datetimeOpts(ctx.now)),
+    quickDatetime("⏰ 改時間", { a: "rtime", id }, datetimeOpts(ctx.now, ctx.tz)),
     quickText("📝 看記事", "記事"),
   ]);
 }
@@ -1326,16 +1376,16 @@ async function remindList(ctx) {
   const { results } = await ctx.env.DB.prepare("SELECT * FROM reminders WHERE chat_id = ? ORDER BY due_at LIMIT 30")
     .bind(ctx.chatId).all();
   if (!results.length) return textMsg("⏰ 目前沒有提醒。\n新增：提醒 明天 8點 帶傘　/　明天帶月餅（記事＋提醒）");
-  const lines = [`⏰ 提醒（${results.length}）`, ""];
+  const lines = [`⏰ 提醒（${results.length}）${zoneNote(ctx.tz)}`, ""];
   for (const r of results) {
     if (r.note_ids) r.text = (await noteSummary(ctx.env, r.chat_id, r.note_ids)) ?? "（記事都完成了，不會提醒）";
-    lines.push(`#${r.num} ${formatWhen(r.due_at, ctx.now)}　${r.note_ids ? "📝 " : ""}${r.text}`);
+    lines.push(`#${r.num} ${formatWhen(r.due_at, ctx.now, ctx.tz)}　${r.note_ids ? "📝 " : ""}${r.text}`);
   }
   lines.push("", "取消：取消提醒 編號");
   // 快速回覆最多 13 個：前 6 筆各有「改時間」＋「取消」，其餘只有「取消」
   const quick = [];
   results.forEach((r, i) => {
-    if (i < 6) quick.push(quickDatetime(`⏰ 改 #${r.num} 時間`, { a: "rtime", id: r.id }, datetimeOpts(ctx.now)));
+    if (i < 6) quick.push(quickDatetime(`⏰ 改 #${r.num} 時間`, { a: "rtime", id: r.id }, datetimeOpts(ctx.now, ctx.tz)));
     quick.push(quickPostback(`取消 #${r.num} ${r.text}`, { a: "rcancel", id: r.id }, `取消提醒 ${r.num}`));
   });
   return textMsg(lines.join("\n"), quick.slice(0, 13));
@@ -1346,7 +1396,7 @@ async function remindCancel(id, ctx) {
   const r = await db.prepare("SELECT * FROM reminders WHERE num = ? AND chat_id = ?").bind(id, ctx.chatId).first();
   if (!r) return `找不到提醒 #${id}，輸入「提醒列表」查看編號`;
   await db.prepare("DELETE FROM reminders WHERE id = ?").bind(r.id).run();
-  return `🗑 已取消提醒：${formatWhen(r.due_at, ctx.now)} ${r.text}${r.note_ids ? "\n（記事還在，要刪記事請用「完成」）" : ""}`;
+  return `🗑 已取消提醒：${formatWhen(r.due_at, ctx.now, ctx.tz)} ${r.text}${r.note_ids ? "\n（記事還在，要刪記事請用「完成」）" : ""}`;
 }
 
 /** 連結的記事（還沒完成的）整理成「🎒 帶：月餅、餅乾」；都完成了回傳 null */
@@ -1502,7 +1552,9 @@ export async function tick(env, now, exec) {
     ["DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?", now - BULK_TTL],
     ["DELETE FROM kv WHERE key LIKE 'announce:%' AND updated_at < ?", now - ANNOUNCE_TTL],
     ["DELETE FROM kv WHERE key LIKE 'ev:%' AND updated_at < ?", now - EVENT_TTL],
+    ["DELETE FROM kv WHERE key LIKE 'picked:%' AND updated_at < ?", now - PICK_TTL],
   ];
+  await cleanupNoteUndo(env, now).catch((e) => console.error("tick 清理失敗:", e));
   await Promise.allSettled(cleanups.map(async ([sql, arg]) => env.DB.prepare(sql).bind(arg).run()))
     .then((rs) => rs.forEach((r) => r.status === "rejected" && console.error("tick 清理失敗:", r.reason)));
   // 每小時清一次舊資料：歷史保留 1 年、照片編號保留 1 天

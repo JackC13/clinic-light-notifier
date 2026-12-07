@@ -10,6 +10,7 @@
 //
 // 不是指令的訊息回傳 null（群組閒聊不理會）
 
+import { DEFAULT_TZ, asTaipeiNow } from "./tz.js";
 import { hospitalByAlias, ampmByAlias } from "./ntuh.js";
 import { parseWhen } from "./when.js";
 import { parseLedger, parseExpense } from "./expenses.js";
@@ -32,8 +33,11 @@ function parseTerms(tokens) {
   return { number, hosp, ampm, doctor };
 }
 
-export function parseCommand(raw, now = Date.now()) {
-  const text = String(raw ?? "").replace(/　/g, " ").trim();
+/** 注音代字（ㄉ＝的、ㄧ＝一）換回國字，免得「要買ㄉ都買好了」被記成要買的東西 */
+export const fixZhuyin = (raw) => String(raw ?? "").replace(/(?<=[\u4e00-\u9fff])ㄉ/g, "的").replace(/ㄧ(?=[\u4e00-\u9fff])/g, "一");
+
+export function parseCommand(raw, now = Date.now(), tz = DEFAULT_TZ) {
+  const text = fixZhuyin(raw).replace(/　/g, " ").trim();
   let [head = "", ...tokens] = text.split(/\s+/);
   // 手機常不打空格：「完成100」「取消3」「附圖3」「備註3帶健保卡」
   const glue = head.match(/^(完成|勾|done|取消|cancel|停止|附圖|加圖|看圖|備註|註記)(#?\d[\d,、，#]*)(.*)$/i);
@@ -62,7 +66,10 @@ export function parseCommand(raw, now = Date.now()) {
   if (num) return { cmd: "number", number: parseInt(num[1], 10) };
 
   // 花費、照片（有明確關鍵字的；沒有動詞的「午餐 85」放在最後才試）
-  const ledger = parseLedger(text, now) ?? parseExpense(text, now, false);
+  const today = asTaipeiNow(now, tz);   // 花費、照片只需要知道「今天幾號」
+  const zone = text.match(/^(?:時區|timezone)(?:\s+(.+))?$/i);
+  if (zone) return { cmd: "timezone", input: zone[1]?.trim() ?? "" };
+  const ledger = parseLedger(text, today) ?? parseExpense(text, today, false);
   if (ledger) return ledger;
 
   if (["追蹤", "追踪", "track", "新增"].includes(key)) {
@@ -131,7 +138,7 @@ export function parseCommand(raw, now = Date.now()) {
   // ── 記事本 ──
   // 手機上常不打空格：「記買尿布」「記帶 健保卡」
   const glued = head.match(/^記(買|帶|做|出國)(.*)$/);
-  if (glued) return parseCommand(`記 ${glued[1]} ${[glued[2], ...tokens].join(" ")}`);
+  if (glued) return parseCommand(`記 ${glued[1]} ${[glued[2], ...tokens].join(" ")}`, now, tz);
   if (["記", "記一下", "note"].includes(key)) {
     if (!tokens.length) return { cmd: "notes" };
     let category = NOTE_ALIASES[tokens[0]] ?? null;
@@ -201,7 +208,7 @@ export function parseCommand(raw, now = Date.now()) {
     return { cmd: "diagnose", hosp: terms.hosp, ampm: terms.ampm };
   }
 
-  return parseRemind(text, now) ?? noteWithDate(text, now) ?? parseNaturalNote(text) ?? parseExpense(text, now);
+  return parseRemind(text, now, tz) ?? noteWithDate(text, now, tz) ?? parseNaturalNote(text) ?? parseExpense(text, today);
 }
 
 // ── 提醒：「提醒 明天 8點 帶傘」「明天晚上提醒我繳費」「30分鐘後提醒 關火」 ──
@@ -223,16 +230,44 @@ const DATE_HEAD = new RegExp("^(?:" + [
 const DATE_INSIDE = /昨天|前天|後天|明天|今天|今晚|明早|明晚|早上|上午|中午|下午|晚上|傍晚|凌晨|半夜|月底|下個?月|週末|周末|(?:週|周|星期|禮拜)[一二三四五六日天]|\d\s*[:：點点]|[一二兩三四五六七八九十]\s*[點点](?!心)|\d{1,2}\/\d{1,2}/;
 const PAST_WORD = /^(昨天|昨日|前天|大前天)/;
 
-function parseRemind(text, now) {
+// 「remind me tomorrow 8am bins」
+const EN_REMIND = /^(?:please\s+|pls\s+)?remind\s+(?:me|us)\b\s*(?:to\s+)?(.*)$/i;
+const EN_TIMEISH = /\b(?:today|tonight|tomorrow|next|on\s+\w+day|in\s+\d|at\s+\d|noon|midnight|morning|evening|week|month)\b|\d\s*[ap]\.?m\b|\d{1,2}:\d{2}|\d{1,2}\/\d{1,2}/i;
+const EN_HELP = "看不懂提醒時間，沒有設提醒。/ I couldn't read the time, so no reminder was set.\n例 e.g. remind me tomorrow 8am bins／提醒 明天 8點 倒垃圾";
+// 「X 提醒我 Y」的 X 像時間、卻解析不出來：要明說，不能沒反應
+const TIMEISH_PREFIX = /[ap]\.?m|後|點|[:：]\d|\d{1,2}\/\d{1,2}|明天|今天|今晚|早上|上午|中午|下午|晚上|週|周|禮拜|星期|月|號/i;
+
+function englishRemind(rest, now, tz) {
+  const body = rest.trim();
+  if (QUESTION.test(body)) return null;
+  if (!body) return { cmd: "usage", reason: EN_HELP };
+  const w = parseWhen(body, now, 8, 0, tz);
+  if (w) {
+    const what = w.rest.replace(/^to\s+/i, "").trim();
+    return what ? { cmd: "remind", at: w.at, hasTime: w.hasTime, text: what.slice(0, 60) } : { cmd: "usage", reason: EN_HELP };
+  }
+  return EN_TIMEISH.test(body) ? { cmd: "usage", reason: EN_HELP } : { cmd: "remindAsk", text: body.slice(0, 60) };
+}
+
+function parseRemind(text, now, tz) {
+  const en = text.match(EN_REMIND);
+  if (en) return englishRemind(en[1], now, tz);
   let s = text;
   const explicit = REMIND_HEAD.test(s);
   if (/提醒/.test(text) && RECUR.test(text) && !QUESTION.test(text)) {
     return { cmd: "usage", reason: "還不支援每天、每週這種重複提醒。\n請一次設一個：提醒 明天 8點 吃藥（時間到會推播一次）" };
   }
   if (explicit) s = s.replace(REMIND_HEAD, "");
-  const w = parseWhen(s, now);
+  const w = parseWhen(s, now, 8, 0, tz);
+  const unreadable = () => {
+    const m = text.match(/^(.{1,16}?)提醒(?:我們?|大家)(.*)$/);
+    return m && TIMEISH_PREFIX.test(m[1]) && !/[他她你]/.test(m[1]) && !/了/.test(m[2]) && !QUESTION.test(text)
+      ? { cmd: "usage", reason: "看不懂提醒的日期或時間，沒有設提醒。\n例：提醒 明天 8點 帶傘／10分鐘後提醒我關火" }
+      : null;
+  };
   if (!w) {
-    if (!explicit || !s) return null;
+    if (!explicit) return unreadable();
+    if (!s) return null;
     if (PAST_WORD.test(s)) return { cmd: "usage", reason: `「${s.match(PAST_WORD)[1]}」已經過了，沒有設提醒。請寫今天以後的日期，例：提醒 明天 8點 ${s.replace(PAST_WORD, "").trim() || "帶傘"}` };
     if (DATE_HEAD.test(s.replace(/^(?:我們?|大家)\s*/, "")) && !QUESTION.test(s)) {
       return { cmd: "usage", reason: "看不懂提醒的日期或時間，沒有設提醒。\n日期、時間請寫在最前面，例：提醒 明天 8點 帶傘／提醒 12/31 繳費／提醒 月底 繳房租" };
@@ -240,7 +275,7 @@ function parseRemind(text, now) {
     // 「提醒 5」：只有數字不是要記的事，多半是想看／取消提醒
     if (/^[\d\s#,、，]+$/.test(s)) return { cmd: "usage", reason: "要提醒什麼呢？例：提醒 明天 8點 帶傘（看提醒：提醒列表；取消：取消提醒 3）" };
     // 「提醒大家記得帶口罩」（提醒後面沒有空格、語氣是記事）→ 一般記事；「提醒 帶傘」（有空格）→ 一定是提醒
-    if (!/^提醒\s/.test(text) && !DATE_INSIDE.test(s) && parseNaturalNote(text)) return null;
+    if (!/^提醒(?:\s|我)/.test(text) && !DATE_INSIDE.test(s) && parseNaturalNote(text)) return null;
     // 有內容、沒有時間：回問「要什麼時候提醒？」（快速回覆 + 時間選擇器）
     const what = s.replace(/[\s。!！~～]+$/, "").trim();
     return what && !QUESTION.test(what) ? { cmd: "remindAsk", text: what.slice(0, 60) } : { cmd: "usage", reason: "格式：提醒 明天 8點 帶傘（日期、時間寫在前面）" };
@@ -248,7 +283,7 @@ function parseRemind(text, now) {
   let rest = w.rest;
   if (!explicit) {
     const p = rest.match(REMIND_HEAD);
-    if (!p) return null;                 // 「明天帶月餅」→ 交給帶日期的記事
+    if (!p) return unreadable();         // 「明天帶月餅」→ 交給帶日期的記事
     rest = rest.slice(p[0].length);
   }
   rest = rest.replace(REMIND_HEAD, "").replace(/[\s。!！~～]+$/, "").trim();
@@ -258,9 +293,9 @@ function parseRemind(text, now) {
 }
 
 // ── 帶日期的記事：「明天帶月餅」「10/8 學校要帶濕紙巾」「記得週五買牛奶」→ 記事 + 當天提醒 ──
-function noteWithDate(text, now) {
+function noteWithDate(text, now, tz) {
   const pre = text.match(new RegExp(`^${REMIND}`))?.[0] ?? "";
-  const w = parseWhen(text.slice(pre.length), now);
+  const w = parseWhen(text.slice(pre.length), now, 8, 0, tz);
   if (!w || !w.rest) return null;
   const note = parseNaturalNote(pre + w.rest);
   if (!note) return null;
@@ -610,6 +645,8 @@ export const HELP = [
   "▶ 先傳照片，再說「小弟 幫我看這張」（或引用照片回覆）",
   "  通知單、藥袋、帳單會幫你整理，要的話直接記下來",
   "▶ 傳語音「小弟 明天要帶水壺」也聽得懂",
+  "",
+  "🕒 住國外：時區 雪梨（提醒、日期都用當地時間，沒設＝台北）",
   "",
   "📮 有問題或建議",
   "▶ 回報 提醒沒有響　（直接轉給 Jack，每天最多 5 則）",

@@ -47,8 +47,8 @@ export const ACTION_LABEL = {
   "track:add": "🩺 開始追蹤", "track:cancel": "⏹ 取消追蹤", "track:end": "🏁 結束追蹤",
 };
 
-export function formatHistoryLine(h, now) {
-  const when = formatWhen(h.created_at, now).replace(/（.）/, " ");
+export function formatHistoryLine(h, now, tz) {
+  const when = formatWhen(h.created_at, now, tz).replace(/（.）/, " ");
   const label = ACTION_LABEL[`${h.kind}:${h.action}`] ?? h.action;
   return `${when}｜${h.user_name ?? SYSTEM_NAME}｜${label} ${h.text}`;
 }
@@ -66,12 +66,12 @@ export async function historyReply(ctx, { kind = null, keyword = null } = {}) {
   ).bind(...args, MAX_SHOW).all();
   const title = keyword ? `📜 「${keyword}」的紀錄` : kind === "note" ? "📜 記事紀錄" : kind === "track" ? "📜 追蹤紀錄" : "📜 最近紀錄";
   if (!results.length) return `${title}\n\n還沒有紀錄。`;
-  return [`${title}（最近 ${results.length} 筆）`, "", ...results.map((h) => formatHistoryLine(h, ctx.now))].join("\n");
+  return [`${title}（最近 ${results.length} 筆）`, "", ...results.map((h) => formatHistoryLine(h, ctx.now, ctx.tz))].join("\n");
 }
 
 /** 給 AI 看的最近紀錄（精簡） */
 export async function recentHistoryText(ctx, limit = 15) {
   const { results } = await ctx.env.DB.prepare("SELECT * FROM history WHERE chat_id = ? ORDER BY created_at DESC, id DESC LIMIT ?")
     .bind(ctx.chatId, limit).all();
-  return results.map((h) => formatHistoryLine(h, ctx.now)).join("；");
+  return results.map((h) => formatHistoryLine(h, ctx.now, ctx.tz)).join("；");
 }
