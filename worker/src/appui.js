@@ -103,6 +103,62 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .spin{width:30px;height:30px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;margin:24px auto;animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}.item{transition:none}}
+.sheet>div{max-height:92vh;overflow:auto}
+.mbar{display:flex;align-items:center;justify-content:space-between;margin:2px 0 10px}
+.mbar b{font-size:17px}
+.mnav{min-width:48px;min-height:48px;border:0;border-radius:12px;background:var(--chip);color:var(--chip-fg);font-size:24px;line-height:1}
+.mnav[disabled]{opacity:.35}
+.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.box h3{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:700}
+.big{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2}
+.dim{color:var(--muted);font-size:13px}
+.curs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.curs button{min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-variant-numeric:tabular-nums}
+.curs button[aria-checked=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg);font-weight:700}
+.donut{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:center}
+.donut svg{flex:none;width:132px;height:132px}
+.legend{flex:1;min-width:170px;display:grid;grid-template-columns:auto 1fr auto;gap:6px 8px;align-items:center;font-size:14px;font-variant-numeric:tabular-nums}
+.legend i{width:10px;height:10px;border-radius:50%;display:block}
+.legend small{color:var(--muted)}
+.legend b{text-align:right;font-weight:600}
+.chart{touch-action:manipulation;cursor:pointer;outline:none;border-radius:8px}
+.chart:focus-visible{box-shadow:0 0 0 3px var(--accent-soft)}
+.chart svg{display:block;width:100%;height:110px}
+.axis{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;margin-top:2px;font-variant-numeric:tabular-nums}
+.readout{min-height:22px;margin-top:6px;font-size:14px;font-variant-numeric:tabular-nums}
+.person{margin:6px 0}
+.person div{display:flex;justify-content:space-between;gap:8px;font-size:14px;font-variant-numeric:tabular-nums}
+.person i{display:block;height:6px;border-radius:3px;background:var(--accent);margin-top:3px;min-width:3px}
+.daybox{border-color:var(--accent)}
+.daybox .row{align-items:center;justify-content:space-between;margin-top:6px}
+.link{border:0;background:var(--accent-soft);color:var(--accent-fg);min-height:44px;padding:0 14px;border-radius:10px;font-weight:700}
+.exp.tap{width:100%;text-align:left;font:inherit;color:inherit;background:var(--card)}
+.more{width:100%;min-height:48px;border:1px dashed var(--line);border-radius:12px;background:none;color:var(--muted);margin-bottom:10px}
+.danger{background:none;border:1px solid var(--danger);color:var(--danger);font-weight:700}
+.btn.dangerfill{background:var(--danger)}
+.dayhead{display:flex;align-items:center;gap:8px;margin:16px 2px 6px}
+.dayhead b{font-size:14px}
+.dayhead small{flex:1;color:var(--muted);font-variant-numeric:tabular-nums}
+.dayhead button{min-width:44px;min-height:44px;border:0;border-radius:10px;background:var(--chip);color:var(--chip-fg);font-size:18px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.ph{position:relative;aspect-ratio:3/4;border:0;padding:0;border-radius:8px;background:var(--chip);overflow:hidden;display:block;width:100%}
+.ph img{width:100%;height:100%;object-fit:cover;display:block}
+.ph span{position:absolute;left:4px;top:4px;font-size:11px;background:rgba(0,0,0,.6);color:#fff;border-radius:5px;padding:0 5px}
+.ph em{position:absolute;left:0;right:0;bottom:0;font-style:normal;font-size:11px;background:rgba(255,255,255,.88);color:#222;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.ph em.none{color:#888}
+.lb{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.94);display:flex;flex-direction:column;color:#fff}
+.lb-top{display:flex;align-items:center;gap:8px;padding:calc(6px + env(safe-area-inset-top,0px)) 8px 6px;font-size:15px}
+.lb-top span{flex:1;text-align:center}
+.lb-top button,.lb-nav{min-width:48px;min-height:48px;border:0;border-radius:12px;background:rgba(255,255,255,.14);color:#fff;font-size:20px}
+.lb-img{flex:1;min-height:0;position:relative;display:grid;place-items:center}
+.lb-img img{max-width:100%;max-height:100%;object-fit:contain}
+.lb-nav{position:absolute;top:50%;transform:translateY(-50%)}
+.lb-nav[disabled]{opacity:.25}
+.lb-info{background:var(--card);color:var(--fg);padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px}
+.lb-info .row{align-items:center}
+.lb-info input{flex:1}
+.lb-info p{margin:0;font-size:14px}
+.lb-info small{color:var(--muted)}
 </style>
 </head>
 <body>
@@ -144,10 +200,13 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
   var state = qs.get("liff.state");           // 從 LINE 外部瀏覽器登入回來時，原本的參數會包在這裡
   if (state) { try { var inner = new URLSearchParams(state.replace(/^[^?]*\?/, "")); inner.forEach(function (v, k) { if (!qs.has(k)) qs.set(k, v); }); } catch (e) {} }
   var chatToken = qs.get("c") || "";
-  var view = qs.get("v") === "expense" ? "expense" : "notes";
+  var VIEWS = { notes: 1, expense: 1, report: 1, photos: 1 };
+  var view = VIEWS[qs.get("v")] ? qs.get("v") : "notes";
 
   var idToken = null, cfg = null;
-  var S = { notes: null, tab: "all", editing: null, expenses: null, sheet: false };
+  var S = { notes: null, tab: "all", editing: null, expenses: null, sheet: false,
+    report: null, rm: null, edit: null, photos: null, pm: null, upload: null, scrollDay: null };
+  var R = { cur: null, day: null, more: false };      // 月報：選到的幣別、點到的那天
 
   // ── API ──
   var ERR = {
@@ -159,10 +218,13 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
     rate_limited: ["🐢", "操作太頻繁了", "休息一分鐘再試。"]
   };
   function api(method, path, body) {
+    var form = typeof FormData !== "undefined" && body instanceof FormData;    // 傳檔案：Content-Type 讓瀏覽器自己帶 boundary
+    var headers = { "Authorization": "Bearer " + idToken, "X-Chat-Token": chatToken };
+    if (!form) headers["Content-Type"] = "application/json";
     return fetch("/app/api/" + path, {
       method: method,
-      headers: { "Authorization": "Bearer " + idToken, "X-Chat-Token": chatToken, "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined
+      headers: headers,
+      body: body ? (form ? body : JSON.stringify(body)) : undefined
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (res.ok) return data;
@@ -209,7 +271,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
   // ── 框架：標題、底部切換 ──
   function frame(title, content, extra) {
     var nav = h("nav", { class: "nav", "aria-label": "功能" },
-      navBtn("notes", "📝", "記事"), navBtn("expense", "💰", "記一筆"));
+      navBtn("notes", "📝", "記事"), navBtn("expense", "💰", "記一筆"), navBtn("report", "📊", "月報"), navBtn("photos", "📷", "相簿"));
     mount(h("div", null,
       h("header", { class: "head" }, h("h1", { text: title }), h("small", { text: cfg.chatName }),
         h("button", { class: "reload", "aria-label": "重新整理", onclick: reload, text: "↻" })),
@@ -218,14 +280,23 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
   function navBtn(v, icon, label) {
     return h("button", { "aria-current": view === v ? "page" : null, onclick: function () { go(v); } }, h("span", { text: icon }), label);
   }
-  function go(v) { view = v; S.sheet = false; render(); load(); }
+  function go(v) { closeLight(); view = v; S.sheet = false; S.edit = null; S.upload = null; render(); load(); }
   function reload() { load(true); }
-  function render() { if (view === "notes") renderNotes(); else renderExpense(); }
+  function render() { if (view === "notes") renderNotes(); else if (view === "report") renderReport(); else if (view === "photos") renderPhotos(); else renderExpense(); }
 
+  // 月份切換很快時，舊的回應不要蓋掉新的
+  var fetchSeq = 0;
+  function fetchView() {
+    var my = ++fetchSeq, v = view;
+    if (v === "notes") return api("GET", "notes").then(function (d) { S.notes = d.notes; });
+    if (v === "expense") return api("GET", "expenses").then(function (d) { S.expenses = d; });
+    if (v === "report") return api("GET", "report" + (S.rm ? "?month=" + S.rm : "")).then(function (d) { if (my === fetchSeq) { S.report = d; S.rm = d.month; } });
+    return api("GET", "photos" + (S.pm ? "?month=" + S.pm : "")).then(function (d) { if (my === fetchSeq) { S.photos = d; S.pm = d.month; } });
+  }
   function load(manual) {
-    var p = view === "notes" ? api("GET", "notes").then(function (d) { S.notes = d.notes; })
-      : api("GET", "expenses").then(function (d) { S.expenses = d; });
-    return p.then(function () { render(); if (manual) toast("已更新", null); }).catch(function (e) { if (S.notes || S.expenses) oops(e); else fatal(e); });
+    var v = view;
+    return fetchView().then(function () { if (view === v) render(); if (manual) toast("已更新", null); })
+      .catch(function (e) { if (S.notes || S.expenses || S.report || S.photos) oops(e); else fatal(e); });
   }
 
   // ── 記事 ──
@@ -423,6 +494,378 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
     return box;
   }
 
+  // ── 月報 ──
+  var CAT_COLOR = { food: "#06a35a", kids: "#3b82c4", daily: "#e0a020", transport: "#d45a7a", medical: "#8a6fd0", other: "#8a9892" };
+  var WEEK = "日一二三四五六";
+  var SVGNS = "http://www.w3.org/2000/svg";
+  var ENTRY_PAGE = 30;
+  function svgEl(tag, attrs) {
+    var el = document.createElementNS(SVGNS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+    return el;
+  }
+  function pad2(n) { return String(n).padStart(2, "0"); }
+  function md(day) { var p = day.split("-"); return Number(p[1]) + "/" + Number(p[2]); }
+  function dayText(day) { return md(day) + "（" + WEEK.charAt(new Date(day + "T00:00:00Z").getUTCDay()) + "）"; }
+  function monthText(m) { var p = m.split("-"); return p[0] + " 年 " + Number(p[1]) + " 月"; }
+  function shiftMonth(m, delta) { var p = m.split("-"); var t = Number(p[0]) * 12 + Number(p[1]) - 1 + delta; return Math.floor(t / 12) + "-" + pad2(t % 12 + 1); }
+  function daysIn(m) { var p = m.split("-"); return new Date(Date.UTC(Number(p[0]), Number(p[1]), 0)).getUTCDate(); }
+  function colorOf(k) { return CAT_COLOR[k] || CAT_COLOR.other; }
+  function keepScroll(fn) { var y = window.scrollY; fn(); window.scrollTo(0, y); }
+
+  function monthBar(month, earliest, onPick) {
+    var cur = cfg.today.slice(0, 7);
+    return h("div", { class: "mbar" },
+      h("button", { class: "mnav", "aria-label": "上個月", disabled: month <= earliest, onclick: function () { onPick(shiftMonth(month, -1)); }, text: "‹" }),
+      h("b", { text: monthText(month), "aria-live": "polite" }),
+      h("button", { class: "mnav", "aria-label": "下個月", disabled: month >= cur, onclick: function () { onPick(shiftMonth(month, 1)); }, text: "›" }));
+  }
+
+  function renderReport() {
+    var d = S.report;
+    if (!d) return frame("花費月報", h("main", null, h("div", { class: "spin", role: "status", "aria-label": "載入中" })));
+    var main = h("main", null, monthBar(d.month, d.earliest, function (m) { S.rm = m; S.report = null; R.day = null; R.more = false; render(); load(); }));
+    if (!d.currencies.length) {
+      main.appendChild(h("div", { class: "empty" }, h("b", { text: "🧾" }), "這個月還沒有花費", h("br"), "到「記一筆」記下第一筆吧"));
+      return frame("花費月報", main);
+    }
+    var g = d.currencies.filter(function (c) { return c.currency === R.cur; })[0] || d.currencies[0];
+    R.cur = g.currency;
+
+    // 幣別不相加：每種幣別各自統計，這裡切換
+    if (d.currencies.length > 1) {
+      main.appendChild(h("div", { class: "curs", role: "radiogroup", "aria-label": "幣別" }, d.currencies.map(function (c) {
+        return h("button", { type: "button", role: "radio", "aria-checked": c.currency === g.currency ? "true" : "false",
+          onclick: function () { R.cur = c.currency; R.day = null; keepScroll(renderReport); } }, c.label + " " + c.money);
+      })));
+    }
+    var others = d.currencies.filter(function (c) { return c !== g; }).map(function (c) { return c.money; });
+    main.appendChild(h("div", { class: "box" }, h("h3", { text: "這個月" + (d.currencies.length > 1 ? "（" + g.label + "）" : "") }),
+      h("div", { class: "big", text: g.money }),
+      h("div", { class: "dim", text: g.count + " 筆" + (others.length ? "　另有 " + others.join("、") : "") })));
+
+    main.appendChild(h("div", { class: "box" }, h("h3", { text: "分類" }), categoryChart(g)));
+    main.appendChild(h("div", { class: "box" }, h("h3", { text: "每天" }), dayChart(g, d)));
+    if (g.people.length) {
+      var top = g.people[0].cents || 1;
+      main.appendChild(h("div", { class: "box" }, h("h3", { text: "👤 每個人" }), g.people.map(function (p) {
+        return h("div", { class: "person" }, h("div", null, h("span", { text: p.name }), h("b", { text: p.money })),
+          h("i", { style: "width:" + Math.max(1, Math.round(100 * p.cents / top)) + "%", "aria-hidden": "true" }));
+      })));
+    }
+
+    var list = d.entries.filter(function (x) { return !R.day || x.date === R.day; });
+    if (R.day) {
+      var n = d.photoDays[R.day] || 0;
+      main.appendChild(h("div", { class: "box daybox" }, h("h3", { text: dayText(R.day) }),
+        h("div", { text: list.length ? list.length + " 筆花費" : "這天沒有花費" }),
+        h("div", { class: "row" }, h("span", { text: "📷 " + (n ? n + " 張照片／單據" : "這天沒有照片") }),
+          n ? h("button", { class: "link", onclick: function () { openPhotos(R.day); }, text: "看照片 ›" }) : null),
+        h("button", { class: "btn ghost wide", onclick: function () { R.day = null; keepScroll(renderReport); }, text: "看整個月" })));
+    }
+    main.appendChild(h("div", { class: "cat", text: R.day ? dayText(R.day) + " 的花費" : "明細（點一筆可以修改）" }));
+    list.slice(0, R.more ? list.length : ENTRY_PAGE).forEach(function (x) { main.appendChild(entryRow(x)); });
+    if (!R.more && list.length > ENTRY_PAGE) {
+      main.appendChild(h("button", { class: "more", onclick: function () { R.more = true; keepScroll(renderReport); }, text: "顯示其餘 " + (list.length - ENTRY_PAGE) + " 筆" }));
+    }
+    if (d.truncated && !R.day) main.appendChild(h("p", { class: "dim", text: "明細只列出最近 " + d.entries.length + " 筆；上面的統計是整個月。" }));
+    frame("花費月報", main, S.edit ? expenseSheet(S.edit) : null);
+  }
+
+  function categoryChart(g) {
+    var C = 2 * Math.PI * 44, acc = 0;
+    var svg = svgEl("svg", { viewBox: "0 0 120 120", role: "img", "aria-label": "分類比例" });
+    svg.appendChild(svgEl("circle", { cx: 60, cy: 60, r: 44, fill: "none", "stroke-width": 22, style: "stroke:var(--line)" }));
+    g.categories.forEach(function (c) {
+      var len = C * c.cents / g.cents;
+      svg.appendChild(svgEl("circle", { cx: 60, cy: 60, r: 44, fill: "none", "stroke-width": 22, stroke: colorOf(c.key),
+        "stroke-dasharray": len.toFixed(2) + " " + (C - len).toFixed(2), "stroke-dashoffset": (-acc).toFixed(2), transform: "rotate(-90 60 60)" }));
+      acc += len;
+    });
+    var t = svgEl("text", { x: 60, y: 65, "text-anchor": "middle", style: "fill:var(--fg);font-size:15px;font-weight:700" });
+    t.textContent = g.count + " 筆";
+    svg.appendChild(t);
+    var legend = h("div", { class: "legend" });
+    g.categories.forEach(function (c) {
+      var cat = cfg.expenseCategories.filter(function (x) { return x.key === c.key; })[0] || cfg.expenseCategories[cfg.expenseCategories.length - 1];
+      var pct = Math.round(1000 * c.cents / g.cents) / 10;
+      legend.appendChild(h("i", { style: "background:" + colorOf(c.key), "aria-hidden": "true" }));
+      legend.appendChild(h("span", null, cat.icon + " " + cat.name + " ", h("small", { text: pct + "%" })));
+      legend.appendChild(h("b", { text: c.money }));
+    });
+    return h("div", { class: "donut" }, svg, legend);
+  }
+
+  // 每天的長條圖：整張圖是一個點擊區，依手指位置換算成哪一天（長條很細，比較好點）
+  function dayChart(g, d) {
+    var n = daysIn(d.month), max = 0, by = {};
+    g.days.forEach(function (x) { by[x.day] = x; if (x.cents > max) max = x.cents; });
+    var svg = svgEl("svg", { viewBox: "0 0 " + n * 10 + " 70", preserveAspectRatio: "none", "aria-hidden": "true" });
+    for (var i = 1; i <= n; i++) {
+      var day = d.month + "-" + pad2(i), x = by[day], sel = R.day === day;
+      if (sel) svg.appendChild(svgEl("rect", { x: (i - 1) * 10, y: 0, width: 10, height: 70, style: "fill:var(--accent-soft)" }));
+      if (x) {
+        var hgt = Math.max(3, 66 * x.cents / max);
+        svg.appendChild(svgEl("rect", { x: (i - 1) * 10 + 1.5, y: 68 - hgt, width: 7, height: hgt, style: "fill:" + (sel ? "var(--accent)" : "#3b82c4") }));
+      }
+    }
+    svg.appendChild(svgEl("line", { x1: 0, y1: 68.5, x2: n * 10, y2: 68.5, style: "stroke:var(--line)", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
+    function pick(i) { i = Math.max(1, Math.min(n, i)); var day = d.month + "-" + pad2(i); R.day = R.day === day ? null : day; keepScroll(renderReport); }
+    var box = h("div", { class: "chart", tabindex: "0", role: "group", "aria-label": "每天花費長條圖，點選一天看明細，可用左右鍵切換" }, svg);
+    box.addEventListener("click", function (e) {
+      var r = box.getBoundingClientRect();
+      pick(Math.floor((e.clientX - r.left) / r.width * n) + 1);
+    });
+    box.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      var cur = R.day ? Number(R.day.slice(8)) : (e.key === "ArrowLeft" ? n + 1 : 0);
+      R.day = d.month + "-" + pad2(Math.max(1, Math.min(n, cur + (e.key === "ArrowLeft" ? -1 : 1))));
+      keepScroll(renderReport);
+      var again = document.querySelector(".chart"); if (again) again.focus();
+    });
+    var sel = R.day && by[R.day];
+    var readout = R.day
+      ? dayText(R.day) + "　" + (sel ? sel.money + "（" + sel.count + " 筆）" : "沒有花費（" + g.label + "）")
+      : "點長條看那天的明細";
+    return h("div", null, box,
+      h("div", { class: "axis" }, h("span", { text: "1" }), h("span", { text: String(Math.ceil(n / 2)) }), h("span", { text: String(n) })),
+      h("div", { class: "readout dim", text: readout }));
+  }
+
+  function entryRow(x) {
+    var cat = cfg.expenseCategories.filter(function (c) { return c.key === x.category; })[0] || cfg.expenseCategories[cfg.expenseCategories.length - 1];
+    return h("button", { class: "exp tap", "aria-label": "修改 " + x.title, onclick: function () { S.edit = x; renderReport(); } },
+      h("div", { class: "m" }, h("span", { text: cat.icon + " " + x.title }), h("small", { text: md(x.date) + "｜" + x.who })),
+      h("b", { text: x.money }));
+  }
+
+  function centsText(c) { return (c / 100).toFixed(2).replace(/0+$/, "").replace(/\.$/, ""); }
+
+  function expenseSheet(x) {
+    var f = { amount: centsText(x.cents), currency: x.currency, title: x.title, category: x.category, date: x.date };
+    var err = h("div", { class: "err", role: "alert" });
+    var amount = h("input", { type: "text", inputmode: "decimal", autocomplete: "off", "aria-label": "金額", enterkeyhint: "next" });
+    amount.value = f.amount;
+    amount.addEventListener("input", function () {
+      var v = amount.value.replace(/[^0-9.]/g, ""), m = v.match(/^(\d*)(\.(\d{0,2}))?/);
+      v = m[1] + (m[2] !== undefined ? "." + (m[3] || "") : ""); amount.value = v; f.amount = v;
+    });
+    var title = h("input", { type: "text", maxlength: String(cfg.maxTitleLen), "aria-label": "內容", enterkeyhint: "done" });
+    title.value = f.title;
+    title.addEventListener("input", function () { f.title = title.value; });
+    var date = h("input", { type: "date", max: cfg.today, "aria-label": "日期" });
+    date.value = f.date;
+    date.addEventListener("change", function () { f.date = date.value || x.date; });
+    var curs = cfg.currencies.map(function (c) { return { key: c.code, name: c.label }; });
+    if (!curs.some(function (c) { return c.key === x.currency; })) curs.push({ key: x.currency, name: x.currency });
+    var curBox = h("div"), catBox = h("div");
+    function draw() {
+      curBox.textContent = ""; curBox.appendChild(chips(curs, f.currency, function (k) { f.currency = k; draw(); }, "幣別"));
+      catBox.textContent = ""; catBox.appendChild(chips(cfg.expenseCategories, f.category, function (k) { f.category = k; draw(); }, "分類"));
+    }
+    draw();
+    var close = function () { S.edit = null; renderReport(); };
+    var busy = false;
+    function save() {
+      err.textContent = "";
+      if (!f.amount || !(parseFloat(f.amount) > 0)) { err.textContent = "請輸入金額"; amount.focus(); return; }
+      if (!f.title.trim()) { err.textContent = "請輸入內容"; title.focus(); return; }
+      var body = {};
+      if (Math.round(parseFloat(f.amount) * 100) !== x.cents) body.amount = f.amount;
+      if (f.title.trim() !== x.title) body.title = f.title;
+      if (f.category !== x.category) body.category = f.category;
+      if (f.date !== x.date) body.date = f.date;
+      if (f.currency !== x.currency) body.currency = f.currency;
+      if (!Object.keys(body).length) return close();
+      if (busy) return; busy = true;
+      api("PATCH", "expenses/" + x.num, body).then(function () { S.edit = null; toast("已修改", null); return load(); })
+        .catch(function (e) { busy = false; err.textContent = ERR[e.code] ? "" : e.message; oops(e); });
+    }
+    function del() {
+      if (busy) return; busy = true;
+      api("DELETE", "expenses/" + x.num).then(function () {
+        S.edit = null;
+        toast("已刪除：" + x.title, { label: "復原", run: function () { api("POST", "expenses/restore").then(function () { toast("已復原", null); return load(); }).catch(oops); } });
+        return load();
+      }).catch(function (e) { busy = false; if (e.status === 404) { S.edit = null; load(); } oops(e); });
+    }
+    var el = h("div", { class: "sheet", onclick: function (e) { if (e.target === el) close(); } },
+      h("div", { role: "dialog", "aria-modal": "true", "aria-label": "修改花費 #" + x.num },
+        h("h2", { text: "修改花費 #" + x.num }),
+        h("label", { class: "f", text: "金額" }), amount,
+        h("label", { class: "f", text: "幣別" }), curBox,
+        h("label", { class: "f", text: "內容" }), title,
+        h("label", { class: "f", text: "分類" }), catBox,
+        h("label", { class: "f", text: "日期" }), date,
+        err,
+        h("div", { class: "row" }, h("button", { class: "btn danger", onclick: del, text: "🗑 刪除" }), h("button", { class: "btn ghost", onclick: close, text: "取消" }),
+          h("button", { class: "btn", style: "flex:1", onclick: save, text: "儲存" }))));
+    return el;
+  }
+
+  function openPhotos(day) { S.pm = day.slice(0, 7); S.photos = null; S.scrollDay = day; view = "photos"; render(); load(); }
+
+  // ── 相簿 ──
+  function renderPhotos() {
+    var d = S.photos;
+    if (!d) return frame("照片／收據", h("main", null, h("div", { class: "spin", role: "status", "aria-label": "載入中" })));
+    var main = h("main", null, monthBar(d.month, d.earliest, function (m) { S.pm = m; S.photos = null; render(); load(); }));
+    if (!cfg.photosEnabled) main.appendChild(h("p", { class: "dim", text: "照片功能還沒設定好（管理者需要設定 IMAGES）。" }));
+    if (d.invitedLeft != null) main.appendChild(h("p", { class: "dim", text: "這個聊天室今天還能存 " + d.invitedLeft + " 張（每天 " + d.invitedLimit + " 張）" }));
+    if (!d.days.length) {
+      main.appendChild(h("div", { class: "empty" }, h("b", { text: "📷" }), "這個月沒有照片", h("br"), "按右下角的 ＋ 加照片"));
+    }
+    d.days.forEach(function (day) {
+      main.appendChild(h("div", { class: "dayhead", id: "day-" + day.day },
+        h("b", { text: dayText(day.day) }),
+        h("small", { text: day.photos.length + " 張" + (day.spend ? " · 花費 " + day.spend : "") }),
+        h("button", { "aria-label": "加照片到 " + dayText(day.day), onclick: function () { S.upload = day.day; renderPhotos(); }, text: "＋" })));
+      main.appendChild(h("div", { class: "grid3" }, day.photos.map(function (p) {
+        return h("button", { class: "ph", "aria-label": "第 " + p.seq + " 張" + (p.caption ? "：" + p.caption : ""), onclick: function () { showLight(p.day, p.seq); } },
+          h("img", { src: p.thumb, alt: p.caption || ("第 " + p.seq + " 張"), loading: "lazy" }),
+          h("span", { text: "#" + p.seq }),
+          h("em", { class: p.caption ? "" : "none", text: p.caption || "＋ 加備註" }));
+      })));
+    });
+    var fab = h("button", { class: "fab", "aria-label": "加照片", onclick: function () { S.upload = S.upload || cfg.today; renderPhotos(); }, text: "＋" });
+    frame("照片／收據", main, [fab, S.upload ? uploadSheet(S.upload) : null]);
+    if (S.scrollDay) { var t = document.getElementById("day-" + S.scrollDay); S.scrollDay = null; if (t) t.scrollIntoView(); }
+  }
+
+  function flatPhotos() { var out = []; ((S.photos && S.photos.days) || []).forEach(function (d) { d.photos.forEach(function (p) { out.push(p); }); }); return out; }
+
+  function closeLight() {
+    var old = document.getElementById("lb");
+    if (old) old.remove();
+    document.body.style.overflow = "";
+  }
+  // 大圖：看、改備註、刪除（刪除要在畫面上再按一次確認，不用瀏覽器的對話框）
+  function showLight(day, seq) {
+    closeLight();
+    var flat = flatPhotos(), idx = -1;
+    flat.forEach(function (p, i) { if (p.day === day && p.seq === seq) idx = i; });
+    if (idx < 0) return;
+    var p = flat[idx];
+    var input = h("input", { type: "text", maxlength: String(cfg.maxCaptionLen), placeholder: "備註（例如：超市收據）", "aria-label": "備註", enterkeyhint: "done" });
+    input.value = p.caption;
+    var info = h("div", { class: "lb-info" });
+    function drawInfo(confirming) {
+      info.textContent = "";
+      info.appendChild(h("p", null, p.who + " ", h("small", { text: "· 共 " + flat.length + " 張中的第 " + (idx + 1) + " 張" })));
+      if (confirming) {
+        info.appendChild(h("p", { role: "alert", text: "刪除這張照片？刪掉就找不回來了。" }));
+        info.appendChild(h("div", { class: "row" }, h("button", { class: "btn ghost", style: "flex:1", onclick: function () { drawInfo(false); }, text: "取消" }),
+          h("button", { class: "btn dangerfill", style: "flex:1", onclick: remove, text: "確定刪除" })));
+        return;
+      }
+      info.appendChild(h("div", { class: "row" }, input, h("button", { class: "btn", onclick: saveCaption, text: "儲存" })));
+      info.appendChild(h("button", { class: "btn danger", onclick: function () { drawInfo(true); }, text: "🗑 刪除這張" }));
+    }
+    function saveCaption() {
+      var text = input.value.trim();
+      if (text === p.caption) return toast("沒有變更", null);
+      api("PATCH", "photos/" + p.day + "/" + p.seq, { caption: text }).then(function (r) {
+        p.caption = r.photo.caption; toast(text ? "已存備註" : "已清除備註", null); keepScroll(renderPhotos);
+      }).catch(function (e) { closeLight(); oops(e); });
+    }
+    function remove() {
+      api("DELETE", "photos/" + p.day + "/" + p.seq).then(function () {
+        closeLight(); toast("已刪除照片", null); return load();
+      }).catch(function (e) { closeLight(); if (e.status === 404) load(); oops(e); });
+    }
+    function nav(delta) { var q = flat[idx + delta]; if (q) showLight(q.day, q.seq); }
+    drawInfo(false);
+    var el = h("div", { class: "lb", id: "lb", role: "dialog", "aria-modal": "true", "aria-label": "照片" },
+      h("div", { class: "lb-top" }, h("button", { "aria-label": "關閉", onclick: closeLight, text: "✕" }),
+        h("span", { text: dayText(p.day) + " 第 " + p.seq + " 張" }), h("span", { style: "flex:0 0 48px" })),
+      h("div", { class: "lb-img" }, h("img", { src: p.full, alt: p.caption || ("第 " + p.seq + " 張") }),
+        h("button", { class: "lb-nav", style: "left:6px", "aria-label": "上一張", disabled: idx <= 0, onclick: function () { nav(-1); }, text: "‹" }),
+        h("button", { class: "lb-nav", style: "right:6px", "aria-label": "下一張", disabled: idx >= flat.length - 1, onclick: function () { nav(1); }, text: "›" })),
+      info);
+    document.body.appendChild(el);
+    document.body.style.overflow = "hidden";
+  }
+
+  // 圖片縮到比較小再上傳（手機照片動輒好幾 MB）：大圖最長邊 1600、縮圖 360
+  function shrink(file, max, quality) {
+    return new Promise(function (ok, no) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * scale)); c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        var cx = c.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height); cx.drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob(function (b) { if (b) ok(b); else no(new Error("轉檔失敗")); }, "image/jpeg", quality);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); no(new Error("無法讀取這張圖片")); };
+      img.src = url;
+    });
+  }
+  function prepareUpload(file) {
+    var fd = new FormData();
+    return shrink(file, 1600, 0.85).then(function (big) {
+      fd.append("image", big, "photo.jpg");
+      return shrink(file, 360, 0.7).then(function (t) { fd.append("thumb", t, "thumb.jpg"); }, function () {});
+    }).then(function () { return fd; }, function (e) {
+      // 瀏覽器讀不了（例如 HEIC）：常見格式而且不超過上限就直接傳原檔
+      if (/^image\/(jpeg|png|gif|webp)$/.test(file.type) && file.size <= cfg.maxImageBytes) { fd = new FormData(); fd.append("image", file, file.name || "photo"); return fd; }
+      throw new Error("這張圖片的格式不支援，請改選 JPG 或 PNG");
+    });
+  }
+
+  function uploadSheet(day0) {
+    var day = day0, files = [], busy = false, stale = false;
+    var err = h("div", { class: "err", role: "alert" });
+    var info = h("div", { class: "dim", text: "還沒選照片" });
+    var file = h("input", { type: "file", accept: "image/*", multiple: true, "aria-label": "選照片" });
+    var date = h("input", { type: "date", max: cfg.today, "aria-label": "存到哪一天" });
+    date.value = day;
+    date.addEventListener("change", function () { day = date.value || day; });
+    var go = h("button", { class: "btn", style: "flex:1", onclick: start, text: "上傳" });
+    var cancel = h("button", { class: "btn ghost", onclick: close, text: "取消" });
+    function close() {
+      if (busy) return;
+      S.upload = null;
+      if (stale) { S.photos = null; render(); load(); } else renderPhotos();
+    }
+    file.addEventListener("change", function () {
+      files = Array.prototype.slice.call(file.files || []);
+      info.textContent = files.length ? "已選 " + files.length + " 張" : "還沒選照片";
+    });
+    function start() {
+      err.textContent = "";
+      if (!files.length) { err.textContent = "請先選照片"; return; }
+      if (!day) { err.textContent = "請選日期"; return; }
+      if (busy) return; busy = true; go.disabled = true; cancel.disabled = true;
+      var i = 0, ok = 0;
+      (function next() {
+        if (i >= files.length) return done(null);
+        info.textContent = "上傳中 " + (i + 1) + "／" + files.length + "…";
+        prepareUpload(files[i]).then(function (fd) { return api("POST", "photos?day=" + encodeURIComponent(day), fd); })
+          .then(function () { ok++; i++; next(); }).catch(done);
+      })();
+      function done(e) {
+        busy = false;
+        if (ok) { S.pm = day.slice(0, 7); }
+        if (!e) { S.upload = null; S.scrollDay = day; S.photos = null; render(); load().then(function () { toast("已加入 " + ok + " 張照片", null); }); return; }
+        go.disabled = false; cancel.disabled = false;
+        files = files.slice(i); info.textContent = files.length ? "還有 " + files.length + " 張沒上傳" : "";
+        err.textContent = ERR[e.code] ? "" : (ok ? "已加入 " + ok + " 張；" : "") + e.message;
+        if (ok) stale = true;       // 先不重畫（會清掉選好的照片），關掉視窗時再更新
+        if (ERR[e.code] || e.code === "no_login") fatal(e);
+      }
+    }
+    var el = h("div", { class: "sheet", onclick: function (e) { if (e.target === el) close(); } },
+      h("div", { role: "dialog", "aria-modal": "true", "aria-label": "加照片" },
+        h("h2", { text: "加照片" }),
+        h("label", { class: "f", text: "存到哪一天" }), date,
+        h("label", { class: "f", text: "照片（可以一次選好幾張，每天最多 " + cfg.maxPhotosPerDay + " 張）" }), file, info, err,
+        h("div", { class: "row" }, cancel, go)));
+    return el;
+  }
+
   // ── 啟動 ──
   function loadSdk() {
     return new Promise(function (ok, no) {
@@ -435,7 +878,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 
   function boot() {
     if (!LIFF_ID) return screen("🛠", "小程式還沒設定好", ["管理者需要先設定 LIFF（LIFF_ID、LINE_LOGIN_CHANNEL_ID），做法見 README。", "設定好之後，再從聊天室的按鈕開啟。"]);
-    if (!chatToken) return screen("💬", "請從聊天室開啟", ["在聊天室輸入「選單」按 📝 開啟記事、💰 記一筆，", "或輸入「小程式」。"]);
+    if (!chatToken) return screen("💬", "請從聊天室開啟", ["在聊天室輸入「選單」按 📝 開啟記事、💰 記一筆、📊 花費月報、📷 相簿，", "或輸入「小程式」。"]);
     mount(h("div", { class: "spin", role: "status", "aria-label": "載入中" }));
     loadSdk().then(function () { return window.liff.init({ liffId: LIFF_ID }); }).then(function () {
       if (!window.liff.isLoggedIn()) { window.liff.login({ redirectUri: location.href }); return new Promise(function () {}); }
@@ -443,10 +886,12 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
       if (!idToken) { if (relogin()) return new Promise(function () {}); throw new Error("無法取得 LINE 登入資訊，請從 LINE 內開啟"); }
       try { sessionStorage.removeItem("relogin"); } catch (e) {}
       return api("GET", "me");
-    }).then(function (me) { cfg = me; return view === "notes" ? api("GET", "notes").then(function (d) { S.notes = d.notes; }) : api("GET", "expenses").then(function (d) { S.expenses = d; }); })
+    }).then(function (me) { cfg = me; return fetchView(); })
       .then(render).catch(fatal);
   }
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && cfg && !S.sheet && S.editing === null) load(); });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && cfg && !S.sheet && S.editing === null && !S.edit && !S.upload && !document.getElementById("lb")) load();
+  });
   boot();
 })();
 </script>

@@ -60,6 +60,11 @@ export function quickText(label, text) {
   return { type: "action", action: { type: "message", label: label.slice(0, 20), text } };
 }
 
+/** 快速回覆：按下後開啟網址（例如小程式連結） */
+export function quickUri(label, uri) {
+  return { type: "action", action: { type: "uri", label: label.slice(0, 20), uri } };
+}
+
 /** 回覆使用者：不計入每月推播額度。msgs 可以是字串或訊息物件（最多 5 則） */
 export function reply(env, replyToken, msgs) {
   const messages = (Array.isArray(msgs) ? msgs : [msgs])

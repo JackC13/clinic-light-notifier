@@ -4,10 +4,11 @@
 //     PHOTO_RETENTION_DAYS        照片保留幾天（沒設＝永久保留）
 //     INVITED_PHOTO_DAILY_LIMIT   受邀聊天室每天最多存幾張（預設 10；家人聊天室只受每天 30 張的限制）
 
-import { textMsg, quickPostback, quickText, quickDatetime, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
+import { textMsg, quickPostback, quickText, quickUri, quickDatetime, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
 import { dateOpts, parsePickedDate } from "./picker.js";
 import { memberName, logHistory } from "./history.js";
 import { insertNumbered, refWhere } from "./seq.js";
+import { appLink } from "./appauth.js";
 import { EXPENSE_HELP, MAX_PHOTOS_PER_DAY, expCat, fmtMoney, fmtDay, taipeiDay, addDays } from "./expenses.js";
 
 const PHOTO_TTL = 5 * 60_000;
@@ -32,7 +33,7 @@ async function currencyOf(ctx) {
 }
 
 /** 同一份帳可能有好幾種幣別：依幣別分開加總（不換算、不相加），聊天室的幣別排最前面 */
-function totalsText(rows, cur) {
+export function totalsText(rows, cur) {
   const sums = new Map();
   for (const r of rows) sums.set(r.currency || cur || "", (sums.get(r.currency || cur || "") ?? 0) + r.total);
   const home = cur || "";
@@ -178,9 +179,12 @@ export async function expQuery(cmd, ctx) {
   const photoByDay = new Map(photos.results.map((p) => [p.day, p.n]));
   const photoTotal = [...photoByDay.values()].reduce((a, b) => a + b, 0);
 
+  const reportLink = await appLink(ctx.env, ctx.chatId, "report", ctx.now);
   const quick = cmd.day
     ? [quickText("📷 看這天的照片", `照片 ${cmd.day === taipeiDay(ctx.now) ? "今天" : fmtDay(cmd.day, ctx.now)}`), quickText("💰 本月花費", "花費")]
     : [quickText("上個月", "花費 上個月"), quickText("本週", "花費 本週"), quickText("📷 單據", "照片"), quickText("花費說明", "花費 說明")];
+
+  if (reportLink) quick.unshift(quickUri("📊 看月報", reportLink));
 
   if (!sum.n) {
     const lines = [`💰 ${head}還沒有花費紀錄。`];
@@ -218,7 +222,7 @@ export async function expQuery(cmd, ctx) {
 
 // ───────────────────────── 每天的照片 ─────────────────────────
 
-const invitedPhotoLimit = (env) => {
+export const invitedPhotoLimit = (env) => {
   const n = parseInt(env.INVITED_PHOTO_DAILY_LIMIT, 10);
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_INVITED_PHOTOS;
 };
@@ -233,6 +237,54 @@ async function savedToday(ctx) {
 }
 
 const imgUrl = (ctx, key, preview = false) => `${ctx.origin}/img/${key}${preview ? "_p" : ""}`;
+
+/**
+ * 把照片記到某一天（圖片已經寫進 KV）：編號與每天 30 張上限在同一個 SQL 裡判斷，撞到編號就重試；
+ * 受邀聊天室再檢查今天的總額度。失敗時 KV 裡的圖會一併刪掉。
+ * 回傳 { id, seq } | { full: true }（那天滿了）| { daily: true }（受邀聊天室今天額度用完）
+ */
+export async function insertPhotoRow(ctx, day, key, caption = null) {
+  const db = ctx.env.DB;
+  let id = null;
+  for (let i = 0; i < 6 && id === null; i++) {
+    try {
+      const r = await db.prepare(
+        `INSERT INTO day_photos (chat_id, day, seq, image_key, caption, user_id, created_at)
+         SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ? FROM day_photos WHERE chat_id = ? AND day = ? HAVING COUNT(*) < ?`,
+      ).bind(ctx.chatId, day, key, caption, ctx.userId, ctx.now, ctx.chatId, day, MAX_PHOTOS_PER_DAY).run();
+      if (!r.meta.changes) break;
+      id = r.meta.last_row_id;
+    } catch (e) {
+      if (!/UNIQUE/i.test(String(e.message)) || i === 5) {
+        await deleteKeys(ctx.env, [key]);
+        throw e;
+      }
+    }
+  }
+  if (id === null) {
+    await deleteKeys(ctx.env, [key]);
+    return { full: true };
+  }
+  // 受邀聊天室一次傳很多張時，前面的檢查會一起通過：照編號排序，超過今天額度的退掉
+  if (ctx.invited) {
+    const start = Date.parse(`${taipeiDay(ctx.now)}T00:00:00+08:00`);
+    const rank = (await db.prepare("SELECT COUNT(*) AS n FROM day_photos WHERE chat_id = ? AND created_at >= ? AND id <= ?").bind(ctx.chatId, start, id).first()).n;
+    if (rank > invitedPhotoLimit(ctx.env)) {
+      await db.prepare("DELETE FROM day_photos WHERE id = ?").bind(id).run();
+      await deleteKeys(ctx.env, [key]);
+      return { daily: true };
+    }
+  }
+  const row = await db.prepare("SELECT seq FROM day_photos WHERE id = ?").bind(id).first();
+  return { id, seq: row.seq };
+}
+
+/** 這個聊天室今天（台北時間）還能存幾張？家人聊天室不限（回傳 null） */
+export async function invitedPhotosLeft(ctx) {
+  return ctx.invited ? Math.max(0, invitedPhotoLimit(ctx.env) - (await savedToday(ctx))) : null;
+}
+
+export const countDayPhotos = countDay;
 
 export async function dayPhotoAsk(cmd, ctx) {
   if (!ctx.env.IMAGES) return "❌ 照片功能尚未設定（wrangler.toml 缺少 IMAGES 的 KV 設定）";
@@ -291,53 +343,24 @@ export async function dayPhotoOnImage(cmd, ctx) {
   await ctx.env.IMAGES.put(`img:${key}`, orig.body, { metadata: { type: orig.type } });
   await ctx.env.IMAGES.put(`img:${key}_p`, prev.body, { metadata: { type: prev.type } });
 
-  // 一次傳好幾張時事件會同時處理：編號與張數上限都在同一個 SQL 裡一起判斷，撞到編號就重試
-  let id = null;
-  for (let i = 0; i < 6 && id === null; i++) {
-    try {
-      const r = await db.prepare(
-        `INSERT INTO day_photos (chat_id, day, seq, image_key, user_id, created_at)
-         SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ? FROM day_photos WHERE chat_id = ? AND day = ? HAVING COUNT(*) < ?`,
-      ).bind(ctx.chatId, p.day, key, ctx.userId, ctx.now, ctx.chatId, p.day, MAX_PHOTOS_PER_DAY).run();
-      if (!r.meta.changes) break;
-      id = r.meta.last_row_id;
-    } catch (e) {
-      if (!/UNIQUE/i.test(String(e.message)) || i === 5) {
-        await deleteKeys(ctx.env, [key]);
-        throw e;
-      }
-    }
-  }
-  if (id === null) {
-    await deleteKeys(ctx.env, [key]);
-    return full;
-  }
-  // 受邀聊天室一次傳很多張時，前面的檢查會一起通過：照編號排序，超過今天額度的退掉
-  if (ctx.invited) {
-    const start = Date.parse(`${taipeiDay(ctx.now)}T00:00:00+08:00`);
-    const rank = (await db.prepare("SELECT COUNT(*) AS n FROM day_photos WHERE chat_id = ? AND created_at >= ? AND id <= ?").bind(ctx.chatId, start, id).first()).n;
-    if (rank > invitedPhotoLimit(ctx.env)) {
-      await db.prepare("DELETE FROM day_photos WHERE id = ?").bind(id).run();
-      await deleteKeys(ctx.env, [key]);
-      return `📷 這個聊天室今天最多存 ${invitedPhotoLimit(ctx.env)} 張照片（保護免費額度），明天再存吧`;
-    }
-  }
-  const row = await db.prepare("SELECT seq FROM day_photos WHERE id = ?").bind(id).first();
+  const ins = await insertPhotoRow(ctx, p.day, key);
+  if (ins.full) return full;
+  if (ins.daily) return `📷 這個聊天室今天最多存 ${invitedPhotoLimit(ctx.env)} 張照片（保護免費額度），明天再存吧`;
   // 「小弟 幫我看這張」也能看到這張
   await db.prepare("INSERT OR REPLACE INTO last_media (chat_id, user_id, message_id, created_at) VALUES (?, ?, ?, ?)")
     .bind(ctx.chatId, ctx.userId, cmd.messageId, ctx.now).run().catch(() => {});
-  return textMsg(`📷 已存到 ${label} 第 ${row.seq} 張`, [
+  return textMsg(`📷 已存到 ${label} 第 ${ins.seq} 張`, [
     quickText("🖼 看這天", `照片 ${fmtDay(p.day, ctx.now)}`),
     quickText("💰 花費", "花費"),
   ]);
 }
 
-async function deleteKeys(env, keys) {
+export async function deleteKeys(env, keys) {
   if (!env.IMAGES) return;
   await Promise.allSettled(keys.flatMap((k) => [env.IMAGES.delete(`img:${k}`), env.IMAGES.delete(`img:${k}_p`)]));
 }
 
-async function findPhoto(ctx, day, n) {
+export async function findPhoto(ctx, day, n) {
   return ctx.env.DB.prepare("SELECT * FROM day_photos WHERE chat_id = ? AND day = ? AND seq = ?").bind(ctx.chatId, day, n).first();
 }
 
@@ -360,13 +383,18 @@ export async function dayPhotoCaption(cmd, ctx) {
   ]);
 }
 
+/** 刪一張照片（圖片、資料列、歷史紀錄）；聊天指令與小程式共用 */
+export async function removePhoto(ctx, row) {
+  await deleteKeys(ctx.env, [row.image_key]);
+  await ctx.env.DB.prepare("DELETE FROM day_photos WHERE id = ? AND chat_id = ?").bind(row.id, ctx.chatId).run();
+  await logHistory(ctx, [{ kind: "photo", action: "delete", ref_id: row.id, text: `${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張${row.caption ? `（${row.caption}）` : ""}` }]);
+  return `🗑 已刪除 ${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張照片`;
+}
+
 export async function dayPhotoDelete(cmd, ctx) {
   const row = await findPhoto(ctx, cmd.day, cmd.n);
   if (!row) return `${dayLabel(cmd.day, ctx.now)} 沒有第 ${cmd.n} 張照片`;
-  await deleteKeys(ctx.env, [row.image_key]);
-  await ctx.env.DB.prepare("DELETE FROM day_photos WHERE id = ?").bind(row.id).run();
-  await logHistory(ctx, [{ kind: "photo", action: "delete", ref_id: row.id, text: `${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張${row.caption ? `（${row.caption}）` : ""}` }]);
-  return `🗑 已刪除 ${dayLabel(row.day, ctx.now)} 第 ${row.seq} 張照片`;
+  return removePhoto(ctx, row);
 }
 
 function photoMessages(ctx, row) {
