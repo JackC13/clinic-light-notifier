@@ -8,8 +8,11 @@ import { NOTE_CATEGORIES } from "./commands.js";
 import { MAX_NOTES_PER_CHAT, catOf, noteLabel, noteHist, deleteImages } from "./notes.js";
 import { insertNumbered } from "./seq.js";
 import { logHistory, memberName } from "./history.js";
-import { addExpense, expDelete, monthTotal } from "./ledger.js";
-import { EXPENSE_CATEGORIES, MAX_CENTS, categorize, expCat, fmtMoney, taipeiDay, addDays } from "./expenses.js";
+import {
+  addExpense, expDelete, expEdit, monthTotal, totalsText, insertPhotoRow, removePhoto, findPhoto, countDayPhotos,
+  invitedPhotoLimit, invitedPhotosLeft,
+} from "./ledger.js";
+import { EXPENSE_CATEGORIES, MAX_CENTS, MAX_PHOTOS_PER_DAY, categorize, expCat, fmtMoney, taipeiDay, addDays } from "./expenses.js";
 import { getChatName } from "./line.js";
 import { reportError } from "./report.js";
 
@@ -18,6 +21,12 @@ const MAX_NOTE_LEN = 30;       // 跟聊天指令一樣
 const MAX_TITLE_LEN = 40;
 const RECENT_EXPENSES = 20;
 const MAX_BACKDATE_DAYS = 3650;
+const MAX_REPORT_ROWS = 400;           // 月報裡的明細最多回傳幾筆
+const MAX_CAPTION_LEN = 60;            // 跟聊天指令一樣
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;   // 跟聊天照片一樣
+const MAX_THUMB_BYTES = 1024 * 1024;
+const MAX_UPLOAD_BYTES = MAX_IMAGE_BYTES + MAX_THUMB_BYTES + 64 * 1024;
+const UNDO_MS = 10 * 60_000;           // 刪除花費後可以復原的時間
 
 const CURRENCY_LABEL = { TWD: "台幣", AUD: "澳幣", USD: "美元", JPY: "日圓", EUR: "歐元", GBP: "英鎊", HKD: "港幣", NZD: "紐幣", SGD: "新幣", CNY: "人民幣", KRW: "韓元" };
 const COMMON_CURRENCIES = ["TWD", "AUD", "USD", "JPY"];
@@ -90,6 +99,8 @@ async function me(ctx) {
     noteCategories: NOTE_CATEGORIES,
     expenseCategories: EXPENSE_CATEGORIES,
     maxNotes: MAX_NOTES_PER_CHAT, maxNoteLen: MAX_NOTE_LEN, maxTitleLen: MAX_TITLE_LEN,
+    maxPhotosPerDay: MAX_PHOTOS_PER_DAY, maxCaptionLen: MAX_CAPTION_LEN, maxImageBytes: MAX_IMAGE_BYTES,
+    photosEnabled: Boolean(ctx.env.IMAGES),
   };
 }
 
@@ -179,6 +190,245 @@ async function createExpense(ctx, body) {
   return { num: r.num, line: r.line };
 }
 
+
+// ───────────────────────── 花費月報 ─────────────────────────
+
+function parseMonth(v, now) {
+  const cur = taipeiDay(now).slice(0, 7);
+  if (v == null || v === "") return cur;
+  const s = String(v);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(s) || s > cur || s < "2000-01") bad("月份不對");
+  return s;
+}
+const monthRange = (m) => [`${m}-01`, `${m}-31`];
+
+async function homeCurrency(ctx) {
+  return (await ctx.env.DB.prepare("SELECT currency FROM chat_settings WHERE chat_id = ?").bind(ctx.chatId).first())?.currency || null;
+}
+
+async function nameMap(ctx, userIds) {
+  const names = new Map();
+  await Promise.all([...new Set(userIds.filter(Boolean))].map(async (u) => names.set(u, await memberName(ctx.env, ctx.chatId, u))));
+  return names;
+}
+
+/**
+ * 月報：依「幣別」分開統計（不換算、不相加）。每個幣別各自有總額、分類、每天、每個人；
+ * 明細（最多 400 筆，新到舊）與每天的照片張數另外給，給畫面點某一天時用。
+ */
+async function monthReport(ctx, monthIn) {
+  const month = parseMonth(monthIn, ctx.now);
+  const [from, to] = monthRange(month);
+  const db = ctx.env.DB;
+  const W = "chat_id = ? AND spent_on BETWEEN ? AND ?";
+  const args = [ctx.chatId, from, to];
+  const [home, byCat, byDay, byUser, detail, photos, firstExp, firstPhoto] = await Promise.all([
+    homeCurrency(ctx),
+    db.prepare(`SELECT currency, category, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency, category`).bind(...args).all(),
+    db.prepare(`SELECT currency, spent_on AS day, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency, spent_on`).bind(...args).all(),
+    db.prepare(`SELECT currency, user_id, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency, user_id`).bind(...args).all(),
+    db.prepare(`SELECT * FROM expenses WHERE ${W} ORDER BY spent_on DESC, id DESC LIMIT ?`).bind(...args, MAX_REPORT_ROWS).all(),
+    db.prepare("SELECT day, COUNT(*) AS n FROM day_photos WHERE chat_id = ? AND day BETWEEN ? AND ? GROUP BY day").bind(ctx.chatId, from, to).all(),
+    db.prepare("SELECT MIN(spent_on) AS d FROM expenses WHERE chat_id = ?").bind(ctx.chatId).first(),
+    db.prepare("SELECT MIN(day) AS d FROM day_photos WHERE chat_id = ?").bind(ctx.chatId).first(),
+  ]);
+  const names = await nameMap(ctx, [...byUser.results.map((r) => r.user_id), ...detail.results.map((r) => r.user_id)]);
+
+  // 每個幣別一包（NULL 幣別＝聊天室幣別，兩邊合併）
+  const groups = new Map();
+  const group = (cur) => {
+    const code = cur || home || "";
+    if (!groups.has(code)) groups.set(code, { currency: code, cents: 0, n: 0, cats: new Map(), days: new Map(), people: new Map() });
+    return groups.get(code);
+  };
+  const bump = (map, key, total, n) => { const e = map.get(key) ?? { cents: 0, n: 0 }; e.cents += total; e.n += n; map.set(key, e); };
+  for (const r of byCat.results) { const g = group(r.currency); g.cents += r.total; g.n += r.n; bump(g.cats, r.category, r.total, r.n); }
+  for (const r of byDay.results) bump(group(r.currency).days, r.day, r.total, r.n);
+  for (const r of byUser.results) bump(group(r.currency).people, r.user_id ?? "", r.total, r.n);
+
+  const money = (cents, code) => fmtMoney(cents, code || null);
+  const sorted = (map, f) => [...map].map(([k, v]) => f(k, v)).sort((a, b) => b.cents - a.cents);
+  const homeKey = home || "";
+  const currencies = [...groups.values()]
+    .sort((a, b) => (a.currency === homeKey ? -1 : b.currency === homeKey ? 1 : a.currency < b.currency ? -1 : 1))
+    .map((g) => ({
+      currency: g.currency, label: CURRENCY_LABEL[g.currency] ?? (g.currency || "預設 $"), cents: g.cents, money: money(g.cents, g.currency), count: g.n,
+      categories: sorted(g.cats, (key, v) => ({ key, cents: v.cents, money: money(v.cents, g.currency), count: v.n })),
+      days: [...g.days].map(([day, v]) => ({ day, cents: v.cents, money: money(v.cents, g.currency), count: v.n })).sort((a, b) => (a.day < b.day ? -1 : 1)),
+      people: sorted(g.people, (id, v) => ({ name: id ? names.get(id) ?? "（某人）" : "（某人）", cents: v.cents, money: money(v.cents, g.currency), count: v.n })),
+    }));
+
+  const count = currencies.reduce((a, g) => a + g.count, 0);
+  const earliest = [firstExp?.d, firstPhoto?.d].filter(Boolean).sort()[0];
+  return {
+    month, currencies, count,
+    entries: detail.results.map((r) => expenseView(r, home, names, ctx.now)),
+    truncated: count > detail.results.length,
+    photoDays: Object.fromEntries(photos.results.map((p) => [p.day, p.n])),
+    earliest: earliest ? earliest.slice(0, 7) : month,
+  };
+}
+
+async function viewExpense(ctx, num) {
+  const row = await ctx.env.DB.prepare("SELECT * FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
+  if (!row) return null;
+  return expenseView(row, await homeCurrency(ctx), await nameMap(ctx, [row.user_id]), ctx.now);
+}
+
+/** 修改花費：金額、內容、分類、日期、幣別（沒給的不動），跟聊天室的「改花費」同一個函式 */
+async function patchExpense(ctx, num, body) {
+  const row = await ctx.env.DB.prepare("SELECT * FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
+  if (!row) return null;
+  const cmd = { ref: { id: row.id } };
+  if (body.amount != null) cmd.cents = parseCents(body.amount);
+  if (body.title != null) cmd.title = cleanText(body.title, MAX_TITLE_LEN) || bad("請輸入內容");
+  if (body.category != null) cmd.category = EXPENSE_CATEGORIES.some((c) => c.key === body.category) ? body.category : bad("分類不對");
+  if (body.date != null) cmd.day = parseDate(body.date, ctx.now);
+  if (body.currency !== undefined) {
+    const c = body.currency === null || body.currency === "" ? null : String(body.currency).toUpperCase();
+    if (c && !/^[A-Z]{3}$/.test(c)) bad("幣別不對");
+    cmd.currency = c;
+  }
+  await expEdit(cmd, ctx);
+  return { expense: await viewExpense(ctx, num) };
+}
+
+const undoKey = (ctx) => `app-undo:${ctx.chatId}:${ctx.userId}`;
+
+/** 刪除花費：先把整列記在 kv（10 分鐘內可以「復原」，連編號、記帳的人一起還原） */
+async function deleteExpense(ctx, num) {
+  const db = ctx.env.DB;
+  const row = await db.prepare("SELECT * FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
+  if (!row) return null;
+  await db.prepare("INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .bind(undoKey(ctx), JSON.stringify(row), ctx.now).run();
+  await expDelete({ num }, ctx);
+  return { ok: true };
+}
+
+async function restoreExpense(ctx) {
+  const db = ctx.env.DB;
+  const saved = await db.prepare("SELECT value, updated_at FROM kv WHERE key = ?").bind(undoKey(ctx)).first();
+  if (!saved || ctx.now - saved.updated_at > UNDO_MS) bad("太久了，沒辦法復原");
+  const r = JSON.parse(saved.value);
+  if (r.chat_id !== ctx.chatId) bad("沒辦法復原");
+  const cols = { user_id: r.user_id, cents: r.cents, title: r.title, category: r.category, spent_on: r.spent_on, created_at: r.created_at, currency: r.currency };
+  let num = r.num;
+  try {
+    await db.prepare(`INSERT INTO expenses (chat_id, num, ${Object.keys(cols).join(", ")}) VALUES (?, ?, ${Object.keys(cols).map(() => "?").join(", ")})`)
+      .bind(ctx.chatId, num, ...Object.values(cols)).run();
+  } catch (e) {
+    if (!/UNIQUE/i.test(String(e.message))) throw e;
+    num = (await insertNumbered(db, "expenses", ctx.chatId, cols)).num;   // 原本的編號被別筆用掉了：給新編號
+  }
+  const row = await db.prepare("SELECT id FROM expenses WHERE chat_id = ? AND num = ?").bind(ctx.chatId, num).first();
+  await db.prepare("DELETE FROM kv WHERE key = ?").bind(undoKey(ctx)).run();
+  await logHistory(ctx, [{ kind: "expense", action: "undo", ref_id: row.id, text: `${r.title} ${fmtMoney(r.cents, r.currency || (await homeCurrency(ctx)))}` }]);
+  return { num, expense: await viewExpense(ctx, num) };
+}
+
+// ───────────────────────── 照片相簿 ─────────────────────────
+
+const photoView = (r, names) => ({
+  day: r.day, seq: r.seq, caption: r.caption ?? "", who: r.user_id ? names.get(r.user_id) ?? "（某人）" : "（某人）",
+  thumb: `/img/${r.image_key}_p`, full: `/img/${r.image_key}`,
+});
+
+/** 一個月的照片，依日期新到舊；每天附當天的花費總額（依幣別分開） */
+async function listPhotos(ctx, monthIn) {
+  const month = parseMonth(monthIn, ctx.now);
+  const [from, to] = monthRange(month);
+  const db = ctx.env.DB;
+  const [photos, spent, home, left, firstPhoto] = await Promise.all([
+    db.prepare("SELECT * FROM day_photos WHERE chat_id = ? AND day BETWEEN ? AND ? ORDER BY day DESC, seq").bind(ctx.chatId, from, to).all(),
+    db.prepare("SELECT spent_on AS day, currency, SUM(cents) AS total FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ? GROUP BY spent_on, currency").bind(ctx.chatId, from, to).all(),
+    homeCurrency(ctx),
+    invitedPhotosLeft(ctx),
+    db.prepare("SELECT MIN(day) AS d FROM day_photos WHERE chat_id = ?").bind(ctx.chatId).first(),
+  ]);
+  const names = await nameMap(ctx, photos.results.map((r) => r.user_id));
+  const spendByDay = new Map();
+  for (const r of spent.results) spendByDay.set(r.day, [...(spendByDay.get(r.day) ?? []), r]);
+  const days = [];
+  for (const r of photos.results) {
+    if (days.at(-1)?.day !== r.day) days.push({ day: r.day, spend: spendByDay.get(r.day) ? totalsText(spendByDay.get(r.day), home) : "", photos: [] });
+    days.at(-1).photos.push(photoView(r, names));
+  }
+  return {
+    month, days, count: photos.results.length, earliest: firstPhoto?.d ? firstPhoto.d.slice(0, 7) : month,
+    invitedLeft: left, invitedLimit: ctx.invited ? invitedPhotoLimit(ctx.env) : null,
+  };
+}
+
+async function patchPhoto(ctx, day, seq, body) {
+  const row = await findPhoto(ctx, day, seq);
+  if (!row) return null;
+  const caption = cleanText(body.caption, MAX_CAPTION_LEN);
+  await ctx.env.DB.prepare("UPDATE day_photos SET caption = ? WHERE id = ? AND chat_id = ?").bind(caption || null, row.id, ctx.chatId).run();
+  return { photo: photoView({ ...row, caption }, await nameMap(ctx, [row.user_id])) };
+}
+
+async function deletePhoto(ctx, day, seq) {
+  const row = await findPhoto(ctx, day, seq);
+  if (!row) return null;
+  await removePhoto(ctx, row);
+  return { ok: true };
+}
+
+/** 判斷圖片格式（看檔頭，不信瀏覽器給的 type）；不是常見圖片回傳 null */
+function sniffImage(bytes) {
+  const b = new Uint8Array(bytes.slice(0, 12));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "image/gif";
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return "image/webp";
+  return null;
+}
+
+/**
+ * 新增照片到某一天：multipart，image＝大圖，thumb＝縮圖（沒給就用大圖）。
+ * 儲存位置與上限跟聊天室傳的照片一樣：KV 兩個 key（原圖、_p）、每天 30 張、受邀聊天室每天的總額度。
+ */
+async function uploadPhoto(ctx, request, url) {
+  if (!ctx.env.IMAGES) bad("照片功能尚未設定");
+  const day = parseDate(url.searchParams.get("day"), ctx.now);
+  const declared = Number(request.headers.get("content-length"));
+  if (declared > MAX_UPLOAD_BYTES) return fail(413, "too_large", "圖片太大（上限 10MB）");
+  if (!/^multipart\/form-data/i.test(request.headers.get("content-type") ?? "")) bad("格式不對");
+
+  // 先擋掉明顯超過的：不用先把圖寫進 KV 再退掉
+  if ((await countDayPhotos(ctx, day)) >= MAX_PHOTOS_PER_DAY) bad(`這天已經 ${MAX_PHOTOS_PER_DAY} 張了（每天最多 ${MAX_PHOTOS_PER_DAY} 張）`);
+  if (ctx.invited && (await invitedPhotosLeft(ctx)) <= 0) bad(`這個聊天室今天最多存 ${invitedPhotoLimit(ctx.env)} 張照片（保護免費額度），明天再存吧`);
+
+  let form;
+  try { form = await request.formData(); } catch { bad("格式不對"); }
+  const image = form.get("image");
+  if (!image || typeof image === "string") bad("沒有收到圖片");
+  if (image.size > MAX_IMAGE_BYTES) return fail(413, "too_large", "圖片太大（上限 10MB）");
+  const body = await image.arrayBuffer();
+  const type = sniffImage(body);
+  if (!type) bad("只能存圖片（JPG、PNG、GIF、WebP）");
+  let prev = body, prevType = type;
+  const thumb = form.get("thumb");
+  if (thumb && typeof thumb !== "string" && thumb.size > 0) {
+    if (thumb.size > MAX_THUMB_BYTES) bad("縮圖太大");
+    const t = await thumb.arrayBuffer();
+    const tt = sniffImage(t);
+    if (!tt) bad("縮圖格式不對");
+    prev = t; prevType = tt;
+  }
+  const caption = cleanText(form.get("caption"), MAX_CAPTION_LEN) || null;
+
+  const key = crypto.randomUUID().replace(/-/g, "");
+  await ctx.env.IMAGES.put(`img:${key}`, body, { metadata: { type } });
+  await ctx.env.IMAGES.put(`img:${key}_p`, prev, { metadata: { type: prevType } });
+  const ins = await insertPhotoRow(ctx, day, key, caption);     // 失敗時會把剛寫的圖刪掉
+  if (ins.full) bad(`這天已經 ${MAX_PHOTOS_PER_DAY} 張了（每天最多 ${MAX_PHOTOS_PER_DAY} 張）`);
+  if (ins.daily) bad(`這個聊天室今天最多存 ${invitedPhotoLimit(ctx.env)} 張照片（保護免費額度），明天再存吧`);
+  const row = await findPhoto(ctx, day, ins.seq);
+  return { photo: photoView(row, await nameMap(ctx, [row.user_id])), invitedLeft: await invitedPhotosLeft(ctx) };
+}
+
 // ───────────────────────── 路由 ─────────────────────────
 
 export async function handleAppApi(request, env, exec) {
@@ -208,12 +458,29 @@ export async function handleAppApi(request, env, exec) {
       const r = await editNote(ctx, Number(m[1]), await readBody(request));
       return r ? json(r) : fail(404, "not_found", "這筆記事已經完成或刪除了");
     }
+    if ((m = path.match(/^expenses\/(\d+)$/)) && method === "PATCH") {
+      const r = await patchExpense(ctx, Number(m[1]), await readBody(request));
+      return r ? json(r) : fail(404, "not_found", "這筆花費已經刪除了");
+    }
+    if (method === "POST" && path === "expenses/restore") return json(await restoreExpense(ctx), 201);
+    if (method === "GET" && path === "report") return json(await monthReport(ctx, url.searchParams.get("month")));
+    if (method === "GET" && path === "photos") return json(await listPhotos(ctx, url.searchParams.get("month")));
+    if (method === "POST" && path === "photos") {
+      const r = await uploadPhoto(ctx, request, url);
+      return r instanceof Response ? r : json(r, 201);
+    }
+    if ((m = path.match(/^photos\/(\d{4}-\d{2}-\d{2})\/(\d{1,3})$/)) && (method === "PATCH" || method === "DELETE")) {
+      const seq = Number(m[2]);
+      const r = method === "PATCH" ? await patchPhoto(ctx, m[1], seq, await readBody(request)) : await deletePhoto(ctx, m[1], seq);
+      return r ? json(r) : fail(404, "not_found", "這張照片已經刪除了");
+    }
     if ((m = path.match(/^expenses\/(\d+)$/)) && method === "DELETE") {
       const num = Number(m[1]);
       const exists = await ctx.env.DB.prepare("SELECT 1 FROM expenses WHERE num = ? AND chat_id = ?").bind(num, ctx.chatId).first();
       if (!exists) return fail(404, "not_found", "這筆花費已經刪除了");
-      await expDelete({ num }, ctx, url.searchParams.get("undo") === "1");
-      return json({ ok: true });
+      // ?undo=1＝撤銷剛記的那筆（歷史記「撤銷」）；其他＝刪除（10 分鐘內可用「復原」找回）
+      if (url.searchParams.get("undo") === "1") { await expDelete({ num }, ctx, true); return json({ ok: true }); }
+      return json(await deleteExpense(ctx, num));
     }
     if (method === "GET" && path === "expenses") return json(await listExpenses(ctx));
     if (method === "POST" && path === "expenses") return json(await createExpense(ctx, await readBody(request)), 201);

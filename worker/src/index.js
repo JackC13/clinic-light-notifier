@@ -620,12 +620,14 @@ const THEME = {
 
 async function menuCard(ctx) {
   const db = ctx.env.DB;
-  const [t, n, spent, notesLink, expenseLink] = await Promise.all([
+  const [t, n, spent, notesLink, expenseLink, reportLink, photosLink] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS c FROM trackings WHERE chat_id = ?").bind(ctx.chatId).first(),
     db.prepare("SELECT COUNT(*) AS c FROM notes WHERE chat_id = ?").bind(ctx.chatId).first(),
     monthTotal(ctx),
     appLink(ctx.env, ctx.chatId, "notes", ctx.now),
     appLink(ctx.env, ctx.chatId, "expense", ctx.now),
+    appLink(ctx.env, ctx.chatId, "report", ctx.now),
+    appLink(ctx.env, ctx.chatId, "photos", ctx.now),
   ]);
 
   const btn = (label, action, primary = false) => ({
@@ -680,6 +682,7 @@ async function menuCard(ctx) {
       type: "box", layout: "vertical", spacing: "sm", paddingTop: "sm",
       contents: [
         ...(notesLink ? [section("📱 小程式", "在 LINE 裡打開"), row(uri("📝 開啟記事", notesLink, true), uri("💰 記一筆", expenseLink, true)),
+          row(uri("📊 花費月報", reportLink), uri("📷 相簿", photosLink)),
           { type: "separator", margin: "lg", color: THEME.blueSoft }] : []),
         section("🩺 看診", t.c ? `追蹤中 ${t.c} 筆` : "沒有追蹤"),
         row(hint("追蹤看診", "track", true), msg("追蹤列表", "列表")),
@@ -704,19 +707,21 @@ async function menuCard(ctx) {
 /** 「小程式」：開啟記事／記一筆的按鈕（連結 30 天內有效） */
 async function appCard(ctx) {
   if (!appConfigured(ctx.env)) return "📱 小程式還沒設定好（管理者需要設定 LIFF，做法見 README）。";
-  const [notes, expense] = await Promise.all([appLink(ctx.env, ctx.chatId, "notes", ctx.now), appLink(ctx.env, ctx.chatId, "expense", ctx.now)]);
+  const [notes, expense, report, photos] = await Promise.all(["notes", "expense", "report", "photos"].map((v) => appLink(ctx.env, ctx.chatId, v, ctx.now)));
   const button = (label, uri, style) => ({ type: "button", style, height: "sm", color: style === "primary" ? THEME.blue : THEME.blueSoft, action: { type: "uri", label, uri } });
   return {
-    type: "flex", altText: "📱 小程式：開啟記事、記一筆",
+    type: "flex", altText: "📱 小程式：記事、記一筆、花費月報、相簿",
     contents: {
       type: "bubble", size: "kilo",
       body: {
         type: "box", layout: "vertical", spacing: "sm",
         contents: [
           { type: "text", text: "📱 小程式", weight: "bold", size: "md", color: THEME.ink },
-          { type: "text", text: "在 LINE 裡打開，勾選、修改記事和記帳都更快。連結 30 天內有效，過期再輸入「小程式」。", size: "xs", color: THEME.muted, wrap: true },
+          { type: "text", text: "在 LINE 裡打開，記事、記帳、花費月報和照片相簿都更快。連結 30 天內有效，過期再輸入「小程式」。", size: "xs", color: THEME.muted, wrap: true },
           button("📝 開啟記事", notes, "primary"),
           button("💰 記一筆", expense, "secondary"),
+          button("📊 花費月報", report, "secondary"),
+          button("📷 相簿", photos, "secondary"),
         ],
       },
     },
