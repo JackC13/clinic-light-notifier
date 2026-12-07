@@ -226,7 +226,11 @@ function parseRemind(text, now) {
     // 「提醒 5」：只有數字不是要記的事，多半是想看／取消提醒
     if (/^[\d\s#,、，]+$/.test(s)) return { cmd: "usage", reason: "要提醒什麼呢？例：提醒 明天 8點 帶傘（看提醒：提醒列表；取消：取消提醒 3）" };
     // 「提醒大家記得帶口罩」沒有時間 → 當一般記事
-    return parseNaturalNote(text) ? null : { cmd: "usage", reason: "格式：提醒 明天 8點 帶傘（日期、時間寫在前面）" };
+    // 「提醒大家記得帶口罩」（提醒後面沒有空格、語氣是記事）→ 一般記事；「提醒 帶傘」（有空格）→ 一定是提醒
+    if (!/^提醒\s/.test(text) && parseNaturalNote(text)) return null;
+    // 有內容、沒有時間：回問「要什麼時候提醒？」（快速回覆 + 時間選擇器）
+    const what = s.replace(/[\s。!！~～]+$/, "").trim();
+    return what && !QUESTION.test(what) ? { cmd: "remindAsk", text: what.slice(0, 60) } : { cmd: "usage", reason: "格式：提醒 明天 8點 帶傘（日期、時間寫在前面）" };
   }
   let rest = w.rest;
   if (!explicit) {
@@ -581,9 +585,10 @@ export const HELP = [
   "",
   "⏰ 提醒",
   "▶ 提醒 明天 8點 帶傘　/　提醒 月底 繳房租　/　提醒 週末 洗車",
+  "▶ 提醒 帶傘　（沒寫時間 → 跳出按鈕／時間選擇器讓你選）",
   "▶ 30分鐘後提醒 關火　/　週五晚上提醒我倒垃圾",
   "▶ 明天帶月餅　（記事＋當天早上 8 點提醒）",
-  "▶ 提醒列表　/　取消提醒 3",
+  "▶ 提醒列表　/　取消提醒 3　（下方「⏰ 改時間」可用選擇器改）",
   "",
   "🤖 辦事小弟（AI）",
   "▶ 小弟 明天要帶什麼？　/　@機器人 幫我記週五買牛奶",

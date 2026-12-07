@@ -4,7 +4,8 @@
 //     PHOTO_RETENTION_DAYS        照片保留幾天（沒設＝永久保留）
 //     INVITED_PHOTO_DAILY_LIMIT   受邀聊天室每天最多存幾張（預設 10；家人聊天室只受每天 30 張的限制）
 
-import { textMsg, quickPostback, quickText, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
+import { textMsg, quickPostback, quickText, quickDatetime, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
+import { dateOpts, parsePickedDate } from "./picker.js";
 import { memberName, logHistory } from "./history.js";
 import { insertNumbered, refWhere } from "./seq.js";
 import { EXPENSE_HELP, MAX_PHOTOS_PER_DAY, expCat, fmtMoney, fmtDay, taipeiDay, addDays } from "./expenses.js";
@@ -62,9 +63,20 @@ export async function expAdd(cmd, ctx) {
   const { id, line } = await addExpense(ctx, cmd);
   return textMsg(line, [
     quickPostback("↩️ 撤銷", { a: "expundo", id }, "撤銷"),
+    quickDatetime("📅 改日期", { a: "expday", id }, dateOpts(ctx.now)),
     quickText("💰 本月花費", "花費"),
     quickText("📷 存單據", "照片"),
   ]);
+}
+
+/** 「📅 改日期」：用花費的內部 id（只改這個聊天室的）更新 spent_on；日期不能是未來 */
+export async function expSetDay(d, params, ctx) {
+  const row = await findExpense(ctx, { id: Number(d.id) });
+  if (!row) return "這筆花費已經刪除了";
+  const day = parsePickedDate(params);
+  if (!day) return "❌ 沒有收到日期，請再選一次";
+  if (day > taipeiDay(ctx.now)) return "❌ 不能選未來的日期";
+  return expEdit({ ref: { id: row.id }, day }, ctx);
 }
 
 /** ref：{ num }＝使用者打的編號；{ id }＝按鈕帶的內部 id */
@@ -83,7 +95,7 @@ export async function expDelete(ref, ctx, undo = false) {
 }
 
 export async function expEdit(cmd, ctx) {
-  const row = await findExpense(ctx, { num: cmd.id });
+  const row = await findExpense(ctx, cmd.ref ?? { num: cmd.id });
   if (!row) return `找不到花費 #${cmd.id}，輸入「花費」查看編號`;
   const cur = await currencyOf(ctx);
   const cents = cmd.cents ?? row.cents;
@@ -97,7 +109,10 @@ export async function expEdit(cmd, ctx) {
   const before = show(row.title, row.cents, row.category, row.spent_on, row.currency);
   const after = show(title, cents, category, spentOn, own);
   await logHistory(ctx, [{ kind: "expense", action: "edit", ref_id: row.id, text: `${before} → ${after}` }]);
-  return textMsg(`✏️ 已修改 #${row.num}\n${before}\n→ ${after}`, [quickText("💰 本月花費", "花費")]);
+  return textMsg(`✏️ 已修改 #${row.num}\n${before}\n→ ${after}`, [
+    quickDatetime("📅 改日期", { a: "expday", id: row.id }, dateOpts(ctx.now)),
+    quickText("💰 本月花費", "花費"),
+  ]);
 }
 
 export async function currencyCmd(cmd, ctx) {
@@ -235,7 +250,15 @@ export async function dayPhotoAsk(cmd, ctx) {
     `（目前 ${n} 張，每天最多 ${MAX_PHOTOS_PER_DAY} 張）`,
     "價目牌、帳單、截圖都可以；一次傳好幾張也行，別人傳的不會收。",
     "存好後可以：照片備註 超市收據",
-  ].join("\n"), [quickCamera(), quickCameraRoll()]);
+  ].join("\n"), [quickCamera(), quickCameraRoll(), quickDatetime("📅 存到別天", { a: "dpday" }, dateOpts(ctx.now))]);
+}
+
+/** 「📅 存到別天」選好日期：改成存到那一天（日期不能是未來） */
+export function dayPhotoPicked(params, ctx) {
+  const day = parsePickedDate(params);
+  if (!day) return "❌ 沒有收到日期，請再選一次";
+  if (day > taipeiDay(ctx.now)) return "❌ 不能選未來的日期";
+  return dayPhotoAsk({ day }, ctx);
 }
 
 /**
