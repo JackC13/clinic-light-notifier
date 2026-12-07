@@ -118,6 +118,20 @@ export async function getMemberName(env, chatId, userId) {
   }
 }
 
+/** 成員資料：{ status, name }。status 404＝LINE 說這個人不在聊天室裡；查不到（網路、額度）status 是 0 */
+export async function memberProfile(env, chatId, userId) {
+  const path = chatId.startsWith("C") ? `/v2/bot/group/${chatId}/member/${userId}`
+    : chatId.startsWith("R") ? `/v2/bot/room/${chatId}/member/${userId}`
+    : `/v2/bot/profile/${userId}`;
+  try {
+    const res = await fetch(apiBase(env) + path, { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+    if (!res.ok) return { status: res.status, name: null };
+    return { status: 200, name: (await res.json()).displayName ?? null };
+  } catch {
+    return { status: 0, name: null };
+  }
+}
+
 /** 群組名稱或個人顯示名稱；多人聊天室沒有名稱、或拿不到時回傳 null。不佔推播額度 */
 export async function getChatName(env, chatId) {
   if (chatId.startsWith("R")) return null;

@@ -285,6 +285,50 @@ npm run deploy
 - 資料庫裡的 `id` 還是全域的，只給內部和按鈕用：「↩️ 撤銷」「📷 附圖」「看圖」這些按鈕帶的是 `id`，所以舊的按鈕不會因為編號被重用而刪錯東西；使用者輸入的 `完成 3`、`刪除花費 2`、`取消 3` 等一律是聊天室編號。
 - migration `0014` 會依原本的 id 順序，在每個聊天室內從 1 開始補號（例：群組裡原本全域的花費 #2，若是這個群組的第一筆，之後就顯示成 #1）。
 
+## 📱 LINE 小程式（LIFF）：記事清單、記帳表單
+
+在聊天室輸入「小程式」，或按「選單」卡片上的 **📝 開啟記事**／**💰 記一筆**，就在 LINE 裡打開網頁畫面：
+勾選完成（附「復原」）、點文字直接改、換分類、＋ 新增記事；記帳用數字鍵盤輸入金額，選幣別、分類（沒選就依內容自動分類）、日期，按「記下來」（附「撤銷」），下方可看最近記的並刪除。
+資料就是聊天室裡的同一份（每個聊天室自己的編號、歷史紀錄、幣別規則都一樣），在小程式裡的操作**不會推播**到聊天室。
+月報和相簿之後再做。
+
+### 設定步驟（只要做一次，都是免費的）
+
+1. 開 [LINE Developers Console](https://developers.line.biz/console/)，進入**跟機器人同一個 Provider**（一定要同一個，不然使用者 ID 對不起來），
+   **Create a new channel → LINE Login**。Channel type 選 LINE Login、App types 勾 **Web app**，名稱隨意（例：辦事小弟小程式）。
+2. 進這個 LINE Login 頻道：
+   - 記下 **Channel ID**（Basic settings 最上面）→ 這就是 `LINE_LOGIN_CHANNEL_ID`
+   - **LIFF** 分頁 → **Add**：
+     - Endpoint URL：`https://clinic-light-bot.clinic-light-notifier.workers.dev/app`
+     - Size：**Full**
+     - Scopes：勾 **openid**、**profile**（不要勾別的）
+     - Bot link feature：Off 即可
+     - 建好後記下 **LIFF ID**（長得像 `1234567890-AbCdEfGh`）→ 這就是 `LIFF_ID`
+   - 頻道最上面把狀態切成 **Published**（Developing 狀態只有頻道管理者能開）
+3. 設定到 Worker（`LIFF_ID`、`LINE_LOGIN_CHANNEL_ID` 都不是機密，用 secret 或 `wrangler.toml` 的 `[vars]` 都可以）：
+
+```bash
+cd worker
+npx wrangler secret put LIFF_ID                 # 貼上 LIFF ID
+npx wrangler secret put LINE_LOGIN_CHANNEL_ID   # 貼上 Login 頻道的 Channel ID
+# 選用：連結簽章專用金鑰；沒設就用 LINE_CHANNEL_SECRET
+npx wrangler secret put APP_SIGNING_KEY
+npx wrangler deploy
+```
+
+4. 在聊天室輸入「小程式」，按按鈕試試看。沒設定好時，輸入「小程式」會回「還沒設定好」，選單上也不會出現按鈕，不影響其他功能。
+   不需要 D1 migration。
+
+### 安全怎麼做的
+
+- 連結由機器人在**聊天室裡**發出：`https://liff.line.me/<LIFF_ID>?c=<token>&v=notes|expense`。
+  token 是簽章過的 `{聊天室 ID, 到期時間}`（HMAC-SHA256，30 天有效），所以每個人只看得到**發連結的那個聊天室**的資料，不靠 LIFF 的 groupId。
+  過期後輸入「小程式」重新拿。
+- API 要帶 LIFF ID token，Worker 交給 LINE（`POST https://api.line.me/oauth2/v2.1/verify`，`client_id` = `LINE_LOGIN_CHANNEL_ID`）驗證；
+  再檢查聊天室 token、聊天室有沒有授權（`ALLOWED_CHAT_IDS` ∪ 邀請碼加入的），一對一聊天要是本人。成員表裡沒有的人會放行並記下來。
+- 每個人每分鐘最多 90 次 API 呼叫。
+- 換掉簽章金鑰（`APP_SIGNING_KEY` 或 `LINE_CHANNEL_SECRET`）會讓所有已發出的連結失效。
+
 ## 🔑 邀請碼：讓別人也能用
 
 設定 `INVITE_CODE` 之後，沒授權的群組或一對一聊天傳整句 `加入 邀請碼`（或 `邀請碼 邀請碼`）就能開始使用，
