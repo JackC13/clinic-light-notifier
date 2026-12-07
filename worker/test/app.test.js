@@ -772,3 +772,53 @@ test("「花費」摘要附「📊 看月報」連結按鈕（沒設定小程式
   const off = await chat(t, makeEnv({ LIFF_ID: "", LINE_LOGIN_CHANNEL_ID: "" }), "花費");
   assert.equal(off[0].quickReply.items.some((i) => i.action.type === "uri"), false);
 });
+
+// ───────────────────────── 最近完成／放回 ─────────────────────────
+
+test("app notes/recent：列出 24 小時內完成的（含聊天室完成的），放回後從清單消失", async (t) => {
+  const calls = fakeLine(t);
+  __clearIdCacheForTest();
+  const env = makeEnv();
+  await call(env, "POST", "notes", { body: { category: "buy", text: "牛奶" } });
+  await call(env, "POST", "notes", { body: { category: "bring", text: "健保卡" } });
+  await call(env, "POST", "notes/1/done");
+  // 聊天室裡完成的：沒有整筆暫存，只有歷史紀錄
+  env.DB.raw.prepare("DELETE FROM notes WHERE id = 2").run();
+  env.DB.raw.prepare("INSERT INTO history (chat_id, kind, action, ref_id, text, user_name, created_at) VALUES (?, 'note', 'done', 2, '🎒 帶：健保卡', '媽媽', ?)").run(FAMILY, NOW - 3600_000);
+  // 太舊的、刪除的不列
+  env.DB.raw.prepare("INSERT INTO history (chat_id, kind, action, ref_id, text, created_at) VALUES (?, 'note', 'done', 90, '🛒 買：舊的', ?)").run(FAMILY, NOW - 25 * 3600_000);
+  env.DB.raw.prepare("INSERT INTO history (chat_id, kind, action, ref_id, text, created_at) VALUES (?, 'note', 'delete', 91, '🛒 買：刪的', ?)").run(FAMILY, NOW);
+
+  const list = (await call(env, "GET", "notes/recent")).body.notes;
+  assert.deepEqual(list.map((n) => [n.id, n.category, n.text]), [[1, "buy", "牛奶"], [2, "bring", "健保卡"]]);
+  assert.equal(list[1].who, "媽媽");
+  assert.equal((await call(env, "POST", "notes/restore", { body: { id: 90 } })).status, 400);
+  assert.equal((await call(env, "POST", "notes/restore", { body: { id: 91 } })).status, 400);
+
+  // 編號 1 被新記事用掉：放回來給新編號，id 不變（提醒、舊按鈕才接得上）
+  const r = await call(env, "POST", "notes/restore", { body: { id: 2 } });
+  assert.equal(r.status, 201);
+  assert.deepEqual([r.body.note.id, r.body.note.category, r.body.note.text], [2, "bring", "健保卡"]);
+  const again = await call(env, "POST", "notes/restore", { body: { id: 2 } });
+  assert.deepEqual([again.status, again.body.message], [400, "已經放回了"]);
+  assert.deepEqual((await call(env, "GET", "notes/recent")).body.notes.map((n) => n.id), [1]);
+  assert.equal((await call(env, "POST", "notes/restore", { body: { id: 1 } })).status, 201);
+  assert.deepEqual((await call(env, "GET", "notes/recent")).body.notes, []);
+  assert.equal(rows(env, "SELECT * FROM notes").length, 2);
+  assert.equal(calls.filter((u) => /\/message\/(push|multicast|broadcast)/.test(u)).length, 0);
+});
+
+test("app notes/recent、restore：要登入，而且只看得到、放得回自己聊天室的", async (t) => {
+  fakeLine(t);
+  __clearIdCacheForTest();
+  const env = makeEnv();
+  env.DB.raw.prepare("INSERT INTO invited_chats (chat_id, added_at) VALUES (?, 1)").run(GUEST);
+  await call(env, "POST", "notes", { body: { category: "buy", text: "牛奶" } });
+  await call(env, "POST", "notes/1/done");
+  assert.equal((await call(env, "GET", "notes/recent", { id: null })).status, 401);
+  assert.equal((await call(env, "POST", "notes/restore", { id: null, body: { id: 1 } })).status, 401);
+  assert.equal((await call(env, "GET", "notes/recent", { chat: STRANGER })).status, 403);
+  assert.deepEqual((await call(env, "GET", "notes/recent", { chat: GUEST })).body.notes, []);
+  assert.equal((await call(env, "POST", "notes/restore", { chat: GUEST, body: { id: 1 } })).status, 400);
+  assert.equal((await call(env, "POST", "notes/restore", { body: { id: 1 } })).status, 201);
+});

@@ -225,7 +225,7 @@ test("N3: 小程式用內部 id，舊畫面不會動到重用編號的別筆", a
   assert.equal(rows(env, "SELECT * FROM expenses").length, 1);
 });
 
-test("N5: 完成→復原會帶回附圖和提醒；過了 10 分鐘才刪圖", async (t) => {
+test("N5: 完成→復原會帶回附圖和提醒；過了 24 小時才刪圖", async (t) => {
   const env = makeEnv();
   await say(t, env, "明天帶 passport");
   env.DB.raw.prepare("UPDATE notes SET image_key = 'k1'").run();
@@ -244,11 +244,11 @@ test("N5: 完成→復原會帶回附圖和提醒；過了 10 分鐘才刪圖", 
 
   await api(t, env, "POST", `notes/${id}/done`);
   mockLine(t);
-  await tick(env, NOW + 5 * 60_000);
+  await tick(env, NOW + 23 * 3_600_000);
   assert.equal(env.IMAGES.m.size, 2);
-  await tick(env, NOW + 11 * 60_000);
+  await tick(env, NOW + 25 * 3_600_000);
   assert.equal(env.IMAGES.m.size, 0);
-  assert.equal((await api(t, env, "POST", "notes/restore", { body: { id }, now: NOW + 11 * 60_000 })).status, 400);
+  assert.equal((await api(t, env, "POST", "notes/restore", { body: { id }, now: NOW + 25 * 3_600_000 })).status, 400);
 });
 
 test("N8: 群組小程式只給現在還在群組的人；LINE 問不到時先擋", async (t) => {
