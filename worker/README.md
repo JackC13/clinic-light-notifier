@@ -285,6 +285,57 @@ npm run deploy
 - 資料庫裡的 `id` 還是全域的，只給內部和按鈕用：「↩️ 撤銷」「📷 附圖」「看圖」這些按鈕帶的是 `id`，所以舊的按鈕不會因為編號被重用而刪錯東西；使用者輸入的 `完成 3`、`刪除花費 2`、`取消 3` 等一律是聊天室編號。
 - migration `0014` 會依原本的 id 順序，在每個聊天室內從 1 開始補號（例：群組裡原本全域的花費 #2，若是這個群組的第一筆，之後就顯示成 #1）。
 
+## 📱 LINE 小程式（LIFF）：記事、記帳、花費月報、照片相簿
+
+在聊天室輸入「小程式」，或按「選單」卡片上的 **📝 開啟記事**／**💰 記一筆**／**📊 花費月報**／**📷 相簿**，就在 LINE 裡打開網頁畫面：
+勾選完成（附「復原」）、點文字直接改、換分類、＋ 新增記事；記帳用數字鍵盤輸入金額，選幣別、分類（沒選就依內容自動分類）、日期，按「記下來」（附「撤銷」），下方可看最近記的並刪除。
+資料就是聊天室裡的同一份（每個聊天室自己的編號、歷史紀錄、幣別規則都一樣），在小程式裡的操作**不會推播**到聊天室。
+
+- **📊 花費月報**（`v=report`）：‹ › 切換月份；總額**依幣別分開**（澳幣、台幣不會相加，有多種幣別時用按鈕切換）；分類圓環圖（顏色固定）與金額、每天長條圖（點長條看那天的花費與照片張數，可跳去相簿）、每個人花多少、明細。
+  點一筆可以改金額／內容／分類／日期／幣別，或刪除（10 分鐘內可按「復原」，連編號和記帳的人一起還原）。
+  「花費」摘要回覆下方也有 **📊 看月報** 按鈕。圖表是行內 SVG，沒有外部套件。
+- **📷 相簿**（`v=photos`）：依日期分組（新到舊），縮圖附 #編號與備註，點開看大圖、改備註、刪除（在畫面上再按一次確認）；
+  標題列顯示當天花費總額。＋ 可選日期、一次選好幾張上傳。圖片網址跟聊天室的照片一樣是猜不到的 key（`/img/<key>`）。
+  上傳走 Worker 存進同一個 KV（`IMAGES`，原圖＋`_p` 縮圖），限制跟聊天室傳照片一致：每天 30 張、受邀聊天室每天總額度（`INVITED_PHOTO_DAILY_LIMIT`）、單張 10MB；
+  手機端會先縮到最長邊 1600px（縮圖 360px）再上傳以節省 KV 空間，瀏覽器讀不了的格式（例如 HEIC）會直接傳原檔。
+
+### 設定步驟（只要做一次，都是免費的）
+
+1. 開 [LINE Developers Console](https://developers.line.biz/console/)，進入**跟機器人同一個 Provider**（一定要同一個，不然使用者 ID 對不起來），
+   **Create a new channel → LINE Login**。Channel type 選 LINE Login、App types 勾 **Web app**，名稱隨意（例：辦事小弟小程式）。
+2. 進這個 LINE Login 頻道：
+   - 記下 **Channel ID**（Basic settings 最上面）→ 這就是 `LINE_LOGIN_CHANNEL_ID`
+   - **LIFF** 分頁 → **Add**：
+     - Endpoint URL：`https://clinic-light-bot.clinic-light-notifier.workers.dev/app`
+     - Size：**Full**
+     - Scopes：勾 **openid**、**profile**（不要勾別的）
+     - Bot link feature：Off 即可
+     - 建好後記下 **LIFF ID**（長得像 `1234567890-AbCdEfGh`）→ 這就是 `LIFF_ID`
+   - 頻道最上面把狀態切成 **Published**（Developing 狀態只有頻道管理者能開）
+3. 設定到 Worker（`LIFF_ID`、`LINE_LOGIN_CHANNEL_ID` 都不是機密，用 secret 或 `wrangler.toml` 的 `[vars]` 都可以）：
+
+```bash
+cd worker
+npx wrangler secret put LIFF_ID                 # 貼上 LIFF ID
+npx wrangler secret put LINE_LOGIN_CHANNEL_ID   # 貼上 Login 頻道的 Channel ID
+# 選用：連結簽章專用金鑰；沒設就用 LINE_CHANNEL_SECRET
+npx wrangler secret put APP_SIGNING_KEY
+npx wrangler deploy
+```
+
+4. 在聊天室輸入「小程式」，按按鈕試試看。沒設定好時，輸入「小程式」會回「還沒設定好」，選單上也不會出現按鈕，不影響其他功能。
+   不需要 D1 migration（月報／相簿也不需要）。
+
+### 安全怎麼做的
+
+- 連結由機器人在**聊天室裡**發出：`https://liff.line.me/<LIFF_ID>?c=<token>&v=notes|expense|report|photos`。
+  token 是簽章過的 `{聊天室 ID, 到期時間}`（HMAC-SHA256，30 天有效），所以每個人只看得到**發連結的那個聊天室**的資料，不靠 LIFF 的 groupId。
+  過期後輸入「小程式」重新拿。
+- API 要帶 LIFF ID token，Worker 交給 LINE（`POST https://api.line.me/oauth2/v2.1/verify`，`client_id` = `LINE_LOGIN_CHANNEL_ID`）驗證；
+  再檢查聊天室 token、聊天室有沒有授權（`ALLOWED_CHAT_IDS` ∪ 邀請碼加入的），一對一聊天要是本人。成員表裡沒有的人會放行並記下來。
+- 每個人每分鐘最多 90 次 API 呼叫。
+- 換掉簽章金鑰（`APP_SIGNING_KEY` 或 `LINE_CHANNEL_SECRET`）會讓所有已發出的連結失效。
+
 ## 🔑 邀請碼：讓別人也能用
 
 設定 `INVITE_CODE` 之後，沒授權的群組或一對一聊天傳整句 `加入 邀請碼`（或 `邀請碼 邀請碼`）就能開始使用，
@@ -343,6 +394,21 @@ npm run deploy
 ```
 
 > 自己的 userId：一對一傳訊息給機器人、到 LINE Developers 的 Webhook 事件看 `source.userId`，或在 Basic settings 最下面的「Your user ID」。
+
+## 📢 公告：一次通知所有聊天室（管理者專用）
+
+更新後想讓所有人知道：在**你自己的一對一聊天**或**家人聊天室**輸入（只認 `ADMIN_USER_ID` 這個人，別人打會當成一般文字，不會有任何提示）：
+
+```
+公告 本週更新：花費可以改日期了
+第二行也可以
+```
+
+1. 機器人先回**預覽**：公告原文、目標聊天室（`ALLOWED_CHAT_IDS` ∪ 邀請碼加入的聊天室，名稱＋遮蔽過的 ID）、預估推播用量（各聊天室人數加總，查人數與名稱都是免費的），附 `📢 確定發送`／`取消` 按鈕，10 分鐘內有效、只有管理者能按、只能用一次。
+2. 按「確定發送」才會推播：每個聊天室推一次（超過 5000 字會自動分多則，上限 10000 字）；網路錯誤／5xx 重試一次，已退出或被封鎖（4xx）的聊天室不重試、列為失敗；429 額度用完就停止，剩下的列為未送。
+3. 回覆結果摘要（每個聊天室成功／失敗），並寫進「歷史」。
+
+只打 `公告` 會顯示用法。受邀聊天室就算沒開 `INVITED_PUSH` 也會收到公告（一次性、由你手動確認）。
 
 ## 運作方式
 

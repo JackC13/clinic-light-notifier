@@ -93,6 +93,9 @@ export function parseCommand(raw, now = Date.now()) {
   if (rp) return { cmd: "report", text: rp[1].trim() };
   if (text === "回報") return { cmd: "usage", reason: "要回報什麼問題？例：回報 提醒沒有響" };
 
+  // ── 公告（管理者專用；是不是管理者由 index.js 判斷，不是的話當作一般文字）──
+  if (/^公告(?:\s|$)/.test(text)) return { cmd: "announce", text: text.replace(/^公告\s*/, "") };
+
   // ── 授權管理（只有 ALLOWED_CHAT_IDS 的聊天室能用） ──
   if (text === "授權列表") return { cmd: "authList" };
   const ar = text.match(/^移除授權\s*#?(\d+)$/);
@@ -119,6 +122,7 @@ export function parseCommand(raw, now = Date.now()) {
 
   if (["說明", "help", "指令", "用法"].includes(key) && tokens.length === 0) return { cmd: "help" };
   if (["選單", "menu", "功能", "主選單", "目錄"].includes(key) && tokens.length === 0) return { cmd: "menu" };
+  if (["小程式", "小程序", "app", "liff"].includes(key) && tokens.length === 0) return { cmd: "app" };
 
   // 整類完成要放在「記事 …」查詢前面（「記事全部完成了」）
   const bulk = parseBulkDone(text);
@@ -549,6 +553,7 @@ export const AI_HELP = "🤖 辦事小弟：開頭叫「小弟」「辦事小弟
 export const HELP = [
   "📋 看診燈號提醒（臺大醫院）",
   "輸入「選單」可以用按鈕操作",
+  "輸入「小程式」在 LINE 裡打開記事、記帳、花費月報、相簿",
   "",
   "▶ 追蹤 25 王小明",
   "  用醫師名找今天的門診，開始追蹤 25 號",

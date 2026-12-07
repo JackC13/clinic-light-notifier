@@ -60,6 +60,11 @@ export function quickText(label, text) {
   return { type: "action", action: { type: "message", label: label.slice(0, 20), text } };
 }
 
+/** 快速回覆：按下後開啟網址（例如小程式連結） */
+export function quickUri(label, uri) {
+  return { type: "action", action: { type: "uri", label: label.slice(0, 20), uri } };
+}
+
 /** 回覆使用者：不計入每月推播額度。msgs 可以是字串或訊息物件（最多 5 則） */
 export function reply(env, replyToken, msgs) {
   const messages = (Array.isArray(msgs) ? msgs : [msgs])
@@ -118,6 +123,20 @@ export async function getMemberName(env, chatId, userId) {
   }
 }
 
+/** 成員資料：{ status, name }。status 404＝LINE 說這個人不在聊天室裡；查不到（網路、額度）status 是 0 */
+export async function memberProfile(env, chatId, userId) {
+  const path = chatId.startsWith("C") ? `/v2/bot/group/${chatId}/member/${userId}`
+    : chatId.startsWith("R") ? `/v2/bot/room/${chatId}/member/${userId}`
+    : `/v2/bot/profile/${userId}`;
+  try {
+    const res = await fetch(apiBase(env) + path, { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+    if (!res.ok) return { status: res.status, name: null };
+    return { status: 200, name: (await res.json()).displayName ?? null };
+  } catch {
+    return { status: 0, name: null };
+  }
+}
+
 /** 群組名稱或個人顯示名稱；多人聊天室沒有名稱、或拿不到時回傳 null。不佔推播額度 */
 export async function getChatName(env, chatId) {
   if (chatId.startsWith("R")) return null;
@@ -127,6 +146,20 @@ export async function getChatName(env, chatId) {
     if (!res.ok) return null;
     const body = await res.json();
     return body.groupName ?? body.displayName ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 聊天室人數（群組 / 多人聊天室；一對一＝1）；拿不到回傳 null。不佔推播額度 */
+export async function getMemberCount(env, chatId) {
+  if (!chatId.startsWith("C") && !chatId.startsWith("R")) return 1;
+  const path = `/v2/bot/${chatId.startsWith("C") ? "group" : "room"}/${chatId}/members/count`;
+  try {
+    const res = await fetch(apiBase(env) + path, { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+    if (!res.ok) return null;
+    const n = (await res.json()).count;
+    return Number.isInteger(n) ? n : null;
   } catch {
     return null;
   }

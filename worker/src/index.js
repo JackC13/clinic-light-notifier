@@ -20,8 +20,13 @@ import {
   expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
   dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos, expSetDay, dayPhotoPicked,
 } from "./ledger.js";
+import { announcePreview, announceAnswer, isAdmin, ANNOUNCE_TTL } from "./announce.js";
 import { userReport, reportList, reportError, cleanupReports } from "./report.js";
 import { insertNumbered, refWhere } from "./seq.js";
+import { appConfigured, appLink } from "./appauth.js";
+import { appHtml } from "./appui.js";
+import { handleAppApi } from "./appapi.js";
+import { MAX_NOTES_PER_CHAT, catOf, noteLabel, noteHist, deleteImages } from "./notes.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
@@ -33,6 +38,13 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/") return new Response("clinic-light-bot OK");
+    if (url.pathname === "/app" || url.pathname === "/app/") {
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+      return new Response(appHtml(env), { headers: {
+        "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+      } });
+    }
+    if (url.pathname.startsWith("/app/api/")) return handleAppApi(request, env, ctx);
     const img = url.pathname.match(/^\/img\/([0-9a-f]{32}(?:_p)?)$/);
     if (request.method === "GET" && img) return serveImage(env, img[1]);
     if (request.method !== "POST" || url.pathname !== "/webhook") return new Response("Not found", { status: 404 });
@@ -98,6 +110,8 @@ async function handleEvent(event, env, origin, exec) {
       cmd = parseBulkDone(stripped) ?? { cmd: "ai", text: stripped.trim() };
     } else {
       cmd = parseCommand(m.text);
+      // 「公告」只有管理者能用；別人打的當作一般文字（不透露有這個指令）
+      if (cmd?.cmd === "announce" && !isAdmin(env, src.userId)) cmd = null;
       // 規則認不出、但看起來像要記的事：請 AI 判斷（群組、一對一都做；引用訊息的交給小弟）
       if (!cmd && !m.quotedMessageId && captureOptions(env) && looksLikeNote(m.text)) cmd = { cmd: "capture", text: m.text.trim() };
       // 一對一聊天：不是指令的話都交給 AI
@@ -186,12 +200,14 @@ async function runCommand(cmd, ctx) {
     case "reportList": return ctx.invited ? "🔒 這個指令只有管理者的聊天室可以用" : reportList(ctx);
     case "authList": return authList(ctx);
     case "authRemove": return authRemove(cmd.id, ctx);
+    case "announce": return announcePreview(cmd.text, ctx);
     case "help": return textMsg(ctx.canPush ? HELP : `${PUSH_OFF}\n\n${HELP}`, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明"), quickText("💰 花費說明", "花費 說明")]);
     case "noteHelp": return textMsg(NOTE_HELP, [
       quickText("📝 看記事", "記事"), quickText("🛒 買什麼", "記事 買"), quickText("🎒 帶什麼", "記事 帶"),
       quickText("✈️ 出國", "記事 出國"), quickText("☰ 選單", "選單"),
     ]);
     case "menu": return menuCard(ctx);
+    case "app": return appCard(ctx);
     case "usage": return `❓ ${cmd.reason}\n\n輸入「說明」看完整用法`;
     case "list": return listReply(ctx);
     case "cancel": return cancel(cmd, ctx);
@@ -444,6 +460,7 @@ async function onPostback(d, ctx, params = null) {
   if (d.a === "expundo") return expDelete({ id: Number(d.id) }, ctx, true);
   if (d.a === "dphoto") return dayPhotoById(Number(d.id), ctx);
   if (d.a === "bulk") return noteBulkAnswer(d, ctx);
+  if (d.a === "ann") return announceAnswer(d, ctx);
   // 按鈕帶內部 id：訊息留在聊天室很久，編號可能已被別的項目用掉，不能用編號
   if (d.a === "ndone") return byId("notes", d.id, ctx, (n) => noteDone({ ids: [n] }, ctx), "這筆記事已經完成或刪除了");
   if (d.a === "tcancel") return byId("trackings", d.id, ctx, (n) => cancel({ id: n }, ctx), "這筆追蹤已經取消或結束了");
@@ -636,10 +653,14 @@ const THEME = {
 
 async function menuCard(ctx) {
   const db = ctx.env.DB;
-  const [t, n, spent] = await Promise.all([
+  const [t, n, spent, notesLink, expenseLink, reportLink, photosLink] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS c FROM trackings WHERE chat_id = ?").bind(ctx.chatId).first(),
     db.prepare("SELECT COUNT(*) AS c FROM notes WHERE chat_id = ?").bind(ctx.chatId).first(),
     monthTotal(ctx),
+    appLink(ctx.env, ctx.chatId, "notes", ctx.now),
+    appLink(ctx.env, ctx.chatId, "expense", ctx.now),
+    appLink(ctx.env, ctx.chatId, "report", ctx.now),
+    appLink(ctx.env, ctx.chatId, "photos", ctx.now),
   ]);
 
   const btn = (label, action, primary = false) => ({
@@ -650,6 +671,7 @@ async function menuCard(ctx) {
   });
   const msg = (label, text, primary) => btn(label, { type: "message", text }, primary);
   const hint = (label, k, primary) => btn(label, { type: "postback", data: JSON.stringify({ a: "hint", k }), displayText: label }, primary);
+  const uri = (label, link, primary) => btn(label, { type: "uri", uri: link }, primary);
   const row = (...buttons) => ({ type: "box", layout: "horizontal", spacing: "sm", contents: buttons });
   const badge = (text) => ({
     type: "box", layout: "vertical", backgroundColor: THEME.yellow, cornerRadius: "xl",
@@ -692,6 +714,9 @@ async function menuCard(ctx) {
     body: {
       type: "box", layout: "vertical", spacing: "sm", paddingTop: "sm",
       contents: [
+        ...(notesLink ? [section("📱 小程式", "在 LINE 裡打開"), row(uri("📝 開啟記事", notesLink, true), uri("💰 記一筆", expenseLink, true)),
+          row(uri("📊 花費月報", reportLink), uri("📷 相簿", photosLink)),
+          { type: "separator", margin: "lg", color: THEME.blueSoft }] : []),
         section("🩺 看診", t.c ? `追蹤中 ${t.c} 筆` : "沒有追蹤"),
         row(hint("追蹤看診", "track", true), msg("追蹤列表", "列表")),
         row(hint("查燈號", "lookup"), msg("說明", "說明")),
@@ -712,12 +737,32 @@ async function menuCard(ctx) {
   return { type: "flex", altText: `☰ 選單（追蹤中 ${t.c} 筆、記事 ${n.c} 筆${spent?.n ? `、本月花費 ${spent.text}` : ""}）`, contents: bubble };
 }
 
+/** 「小程式」：開啟記事／記一筆的按鈕（連結 30 天內有效） */
+async function appCard(ctx) {
+  if (!appConfigured(ctx.env)) return "📱 小程式還沒設定好（管理者需要設定 LIFF，做法見 README）。";
+  const [notes, expense, report, photos] = await Promise.all(["notes", "expense", "report", "photos"].map((v) => appLink(ctx.env, ctx.chatId, v, ctx.now)));
+  const button = (label, uri, style) => ({ type: "button", style, height: "sm", color: style === "primary" ? THEME.blue : THEME.blueSoft, action: { type: "uri", label, uri } });
+  return {
+    type: "flex", altText: "📱 小程式：記事、記一筆、花費月報、相簿",
+    contents: {
+      type: "bubble", size: "kilo",
+      body: {
+        type: "box", layout: "vertical", spacing: "sm",
+        contents: [
+          { type: "text", text: "📱 小程式", weight: "bold", size: "md", color: THEME.ink },
+          { type: "text", text: "在 LINE 裡打開，記事、記帳、花費月報和照片相簿都更快。連結 30 天內有效，過期再輸入「小程式」。", size: "xs", color: THEME.muted, wrap: true },
+          button("📝 開啟記事", notes, "primary"),
+          button("💰 記一筆", expense, "secondary"),
+          button("📊 花費月報", report, "secondary"),
+          button("📷 相簿", photos, "secondary"),
+        ],
+      },
+    },
+  };
+}
+
 // ───────────────────────── 記事本 / 備註 ─────────────────────────
 
-const MAX_NOTES_PER_CHAT = 100;
-const catOf = (key) => NOTE_CATEGORIES.find((c) => c.key === key) ?? NOTE_CATEGORIES.at(-1);
-const noteLabel = (n) => `${catOf(n.category).icon} ${catOf(n.category).name}：${n.text}`;
-const noteHist = (action, rows) => rows.map((n) => ({ kind: "note", action, ref_id: n.id, text: noteLabel(n) }));
 
 async function notesReply(ctx, header = null, extraQuick = [], category = null) {
   const { results: all } = await ctx.env.DB.prepare("SELECT * FROM notes WHERE chat_id = ? ORDER BY id").bind(ctx.chatId).all();
@@ -1428,12 +1473,6 @@ async function photoShow(ref, ctx) {
   ];
 }
 
-async function deleteImages(env, rows) {
-  if (!env.IMAGES) return;
-  await Promise.allSettled(rows.filter((r) => r.image_key).flatMap((r) =>
-    [env.IMAGES.delete(`img:${r.image_key}`), env.IMAGES.delete(`img:${r.image_key}_p`)]));
-}
-
 async function serveImage(env, key) {
   if (!env.IMAGES) return new Response("Not found", { status: 404 });
   const { value, metadata } = await env.IMAGES.getWithMetadata(`img:${key}`, { type: "arrayBuffer" });
@@ -1461,6 +1500,7 @@ export async function tick(env, now, exec) {
     ["DELETE FROM pending_photo WHERE expires_at < ?", now],
     ["DELETE FROM pending_day_photo WHERE expires_at < ?", now],
     ["DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?", now - BULK_TTL],
+    ["DELETE FROM kv WHERE key LIKE 'announce:%' AND updated_at < ?", now - ANNOUNCE_TTL],
     ["DELETE FROM kv WHERE key LIKE 'ev:%' AND updated_at < ?", now - EVENT_TTL],
   ];
   await Promise.allSettled(cleanups.map(async ([sql, arg]) => env.DB.prepare(sql).bind(arg).run()))
