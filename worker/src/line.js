@@ -151,6 +151,20 @@ export async function getChatName(env, chatId) {
   }
 }
 
+/** 聊天室人數（群組 / 多人聊天室；一對一＝1）；拿不到回傳 null。不佔推播額度 */
+export async function getMemberCount(env, chatId) {
+  if (!chatId.startsWith("C") && !chatId.startsWith("R")) return 1;
+  const path = `/v2/bot/${chatId.startsWith("C") ? "group" : "room"}/${chatId}/members/count`;
+  try {
+    const res = await fetch(apiBase(env) + path, { headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+    if (!res.ok) return null;
+    const n = (await res.json()).count;
+    return Number.isInteger(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 下載使用者傳來的圖片（原圖與預覽圖） */
 export async function getContent(env, messageId, preview = false) {
   const base = env.LINE_DATA_BASE || "https://api-data.line.me";

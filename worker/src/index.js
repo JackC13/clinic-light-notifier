@@ -20,6 +20,7 @@ import {
   expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
   dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos, expSetDay, dayPhotoPicked,
 } from "./ledger.js";
+import { announcePreview, announceAnswer, isAdmin, ANNOUNCE_TTL } from "./announce.js";
 import { userReport, reportList, reportError, cleanupReports } from "./report.js";
 import { insertNumbered, refWhere } from "./seq.js";
 import { appConfigured, appLink } from "./appauth.js";
@@ -92,6 +93,8 @@ async function handleEvent(event, env, origin, exec) {
       cmd = parseBulkDone(stripped) ?? { cmd: "ai", text: stripped.trim() };
     } else {
       cmd = parseCommand(m.text);
+      // 「公告」只有管理者能用；別人打的當作一般文字（不透露有這個指令）
+      if (cmd?.cmd === "announce" && !isAdmin(env, src.userId)) cmd = null;
       // 規則認不出、但看起來像要記的事：請 AI 判斷（群組、一對一都做；引用訊息的交給小弟）
       if (!cmd && !m.quotedMessageId && captureOptions(env) && looksLikeNote(m.text)) cmd = { cmd: "capture", text: m.text.trim() };
       // 一對一聊天：不是指令的話都交給 AI
@@ -180,6 +183,7 @@ async function runCommand(cmd, ctx) {
     case "reportList": return ctx.invited ? "🔒 這個指令只有管理者的聊天室可以用" : reportList(ctx);
     case "authList": return authList(ctx);
     case "authRemove": return authRemove(cmd.id, ctx);
+    case "announce": return announcePreview(cmd.text, ctx);
     case "help": return textMsg(ctx.canPush ? HELP : `${PUSH_OFF}\n\n${HELP}`, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明"), quickText("💰 花費說明", "花費 說明")]);
     case "noteHelp": return textMsg(NOTE_HELP, [
       quickText("📝 看記事", "記事"), quickText("🛒 買什麼", "記事 買"), quickText("🎒 帶什麼", "記事 帶"),
@@ -433,6 +437,7 @@ async function onPostback(d, ctx, params = null) {
   if (d.a === "expundo") return expDelete({ id: Number(d.id) }, ctx, true);
   if (d.a === "dphoto") return dayPhotoById(Number(d.id), ctx);
   if (d.a === "bulk") return noteBulkAnswer(d, ctx);
+  if (d.a === "ann") return announceAnswer(d, ctx);
   if (d.a === "undo" && Array.isArray(d.ids) && d.ids.length) {
     const ids = d.ids.map(Number).filter(Number.isInteger).slice(0, 20);
     const marks = ids.map(() => "?").join(",");
@@ -1454,6 +1459,7 @@ export async function tick(env, now, exec) {
     ["DELETE FROM pending_photo WHERE expires_at < ?", now],
     ["DELETE FROM pending_day_photo WHERE expires_at < ?", now],
     ["DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?", now - BULK_TTL],
+    ["DELETE FROM kv WHERE key LIKE 'announce:%' AND updated_at < ?", now - ANNOUNCE_TTL],
   ];
   await Promise.allSettled(cleanups.map(async ([sql, arg]) => env.DB.prepare(sql).bind(arg).run()))
     .then((rs) => rs.forEach((r) => r.status === "rejected" && console.error("tick 清理失敗:", r.reason)));

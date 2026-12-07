@@ -93,6 +93,9 @@ export function parseCommand(raw, now = Date.now()) {
   if (rp) return { cmd: "report", text: rp[1].trim() };
   if (text === "回報") return { cmd: "usage", reason: "要回報什麼問題？例：回報 提醒沒有響" };
 
+  // ── 公告（管理者專用；是不是管理者由 index.js 判斷，不是的話當作一般文字）──
+  if (/^公告(?:\s|$)/.test(text)) return { cmd: "announce", text: text.replace(/^公告\s*/, "") };
+
   // ── 授權管理（只有 ALLOWED_CHAT_IDS 的聊天室能用） ──
   if (text === "授權列表") return { cmd: "authList" };
   const ar = text.match(/^移除授權\s*#?(\d+)$/);
