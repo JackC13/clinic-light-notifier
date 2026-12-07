@@ -2,6 +2,10 @@ name = "clinic-light-bot"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
 
+# 開啟日誌（免費方案，Cloudflare 只保留幾天）：推播失敗、AI 失敗等 console.error 都在這裡看
+[observability]
+enabled = true
+
 # 每分鐘檢查一次到期的追蹤
 [triggers]
 crons = ["* * * * *"]
