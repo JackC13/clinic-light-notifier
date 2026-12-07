@@ -9,6 +9,8 @@ import { looksLikeNote } from "../src/capture.js";
 import { fmtMoney, parseAmount, parseDay, extractAmount } from "../src/expenses.js";
 import worker, { tick } from "../src/index.js";
 import { insertNumbered } from "../src/seq.js";
+import { pickerDatetime, pickerDate, nextFullHour, datetimeOpts, dateOpts, parsePickedDatetime, parsePickedDate } from "../src/picker.js";
+import { quickDatetime } from "../src/line.js";
 
 const NOW = Date.parse("2026-12-07T04:00:00Z");     // 台北 12/7（一）12:00
 const cmd = (t) => parseCommand(t, NOW);
@@ -283,7 +285,7 @@ async function sendEvents(t, env, events, { chat = FAMILY, user = "U1", names = 
     const source = { type: "group", groupId: chat, userId: e.user ?? user };
     const base = { replyToken: `r${i}`, source };
     if (e.image) return { ...base, type: "message", message: { type: "image", id: String(msgId++) } };
-    if (e.postback) return { ...base, type: "postback", postback: { data: JSON.stringify(e.postback) } };
+    if (e.postback) return { ...base, type: "postback", postback: { data: JSON.stringify(e.postback), ...(e.params ? { params: e.params } : {}) } };
     return { ...base, type: "message", message: { type: "text", text: e.text } };
   }) });
   const pending = [];
@@ -717,4 +719,163 @@ test("numbers: 遷移補號——依 id 順序、每個聊天室各自從 1 開�
   assert.equal(db.prepare("SELECT num FROM notes").get().num, 1);
   assert.equal(db.prepare("SELECT num FROM reminders").get().num, 1);
   assert.throws(() => db.prepare("INSERT INTO expenses (chat_id, num, cents, title, category, spent_on, created_at) VALUES ('A', 1, 1, 'x', 'o', 'd', 1)").run(), /UNIQUE/);
+});
+
+// ───────────────────────── 日期時間選擇器（datetimepicker） ─────────────────────────
+
+const quickOf = (m) => m.quickReply?.items.map((i) => i.action) ?? [];
+const pick = (msgs, label) => quickOf(msgs.find((m) => m.quickReply)).find((a) => a.label.includes(label));
+const press = (t, env, action, params, o) => sendEvents(t, env, [{ postback: JSON.parse(action.data), params }], o);
+
+test("picker: params 解析（台北時間，不看手機時區）、min / max / initial", () => {
+  // 12/8 08:00 台北 = 12/8 00:00 UTC
+  assert.equal(parsePickedDatetime({ datetime: "2026-12-08T08:00" }), Date.UTC(2026, 11, 8, 0, 0));
+  assert.equal(parsePickedDatetime({ datetime: "2026-12-08T00:30" }), Date.UTC(2026, 11, 7, 16, 30));
+  for (const bad of [undefined, {}, { datetime: "2026-12-08" }, { datetime: "2026-02-30T08:00" }, { datetime: "2026-12-08T25:00" }, { datetime: "2026-12-08T08:60" }, { datetime: "x" }]) {
+    assert.equal(parsePickedDatetime(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(parsePickedDate({ date: "2026-12-05" }), "2026-12-05");
+  for (const bad of [null, {}, { date: "2026-13-05" }, { date: "2026-02-29" }, { date: "12/5" }]) assert.equal(parsePickedDate(bad), null);
+  // 往返：epoch → 選擇器字串 → epoch
+  assert.equal(pickerDatetime(NOW), "2026-12-07T12:00");
+  assert.equal(parsePickedDatetime({ datetime: pickerDatetime(NOW) }), NOW);
+  assert.equal(pickerDate(Date.parse("2026-12-07T17:00:00Z")), "2026-12-08");   // UTC 還是 12/7，台北已是 12/8
+  // 下一個整點：12:00 剛好整點 → 13:00；12:20 → 13:00；台北 23:30 → 隔天 00:00
+  assert.equal(pickerDatetime(nextFullHour(NOW)), "2026-12-07T13:00");
+  assert.equal(pickerDatetime(nextFullHour(NOW + 20 * 60_000)), "2026-12-07T13:00");
+  assert.equal(pickerDatetime(nextFullHour(Date.parse("2026-12-07T15:30:00Z"))), "2026-12-08T00:00");
+  assert.deepEqual(datetimeOpts(NOW + 20 * 60_000), { mode: "datetime", initial: "2026-12-07T13:00", min: "2026-12-07T12:20" });
+  assert.deepEqual(dateOpts(NOW), { mode: "date", initial: "2026-12-07", max: "2026-12-07" });
+  assert.deepEqual(quickDatetime("⏰ 選時間", { a: "x" }, datetimeOpts(NOW)), { type: "action", action: {
+    type: "datetimepicker", label: "⏰ 選時間", data: '{"a":"x"}', mode: "datetime", initial: "2026-12-07T13:00", min: "2026-12-07T12:00" } });
+});
+
+test("picker: 「提醒 帶傘」沒有時間 → 回問；有時間 / 一般記事 / 只有數字不受影響", () => {
+  assert.deepEqual(cmd("提醒 帶傘"), { cmd: "remindAsk", text: "帶傘" });
+  assert.equal(cmd("提醒 明天 8點 帶傘").cmd, "remind");
+  assert.equal(cmd("提醒大家記得帶口罩").cmd, "noteAdd");
+  assert.equal(cmd("提醒 5").cmd, "usage");
+  assert.equal(cmd("提醒").cmd, "remindList");
+});
+
+test("picker: 提醒流程——快速回覆、選擇器、改時間", async (t) => {
+  const env = makeEnv();
+  const ask = await say(t, env, "提醒 帶傘");
+  assert.equal(ask.text, "⏰ 要什麼時候提醒「帶傘」？");
+  assert.deepEqual(quickOf(ask.msgs[0]).map((a) => a.label), ["明天 8:00", "今晚 20:00", "⏰ 選時間"]);
+  const picker = pick(ask.msgs, "選時間");
+  assert.deepEqual([picker.type, picker.mode, picker.initial, picker.min], ["datetimepicker", "datetime", "2026-12-07T13:00", "2026-12-07T12:00"]);
+  assert.equal(rows(env, "SELECT * FROM reminders").length, 0, "還沒選就不建立");
+
+  // 快速回覆 明天 8:00
+  const a = await press(t, env, pick(ask.msgs, "明天 8:00"));
+  assert.match(a[0].messages[0].text, /^⏰ 好的，明天 12\/8（二）08:00 提醒：帶傘/);
+  assert.equal(rows(env, "SELECT due_at FROM reminders")[0].due_at, Date.parse("2026-12-08T08:00:00+08:00"));
+  // 選擇器（台北 12/9 15:30）
+  const b = await press(t, env, picker, { datetime: "2026-12-09T15:30" });
+  assert.match(b[0].messages[0].text, /12\/9（三）15:30 提醒：帶傘/);
+  assert.equal(rows(env, "SELECT due_at FROM reminders ORDER BY id")[1].due_at, Date.parse("2026-12-09T15:30:00+08:00"));
+  // 選了已過去的時間（今天 11:00）／沒有 params
+  assert.match((await press(t, env, picker, { datetime: "2026-12-07T11:00" }))[0].messages[0].text, /已經過了/);
+  assert.match((await press(t, env, picker))[0].messages[0].text, /沒有收到時間/);
+  assert.match((await press(t, env, picker, { datetime: "2028-12-09T15:30" }))[0].messages[0].text, /一年內/);
+  assert.equal(rows(env, "SELECT * FROM reminders").length, 2);
+
+  // 「今晚 20:00」過了就不提供
+  clock = NOW + 9 * 3600_000;   // 台北 21:00
+  const late = await say(t, env, "提醒 倒垃圾");
+  assert.deepEqual(quickOf(late.msgs[0]).map((a) => a.label), ["明天 8:00", "⏰ 選時間"]);
+  clock = NOW;
+  // 過期的「今晚 20:00」按鈕
+  const tonight = pick(ask.msgs, "今晚");
+  clock = NOW + 9 * 3600_000;
+  assert.match((await press(t, env, tonight))[0].messages[0].text, /已經過了/);
+  clock = NOW;
+
+  // 確認訊息上的「改時間」改的是同一筆（用內部 id），不新增
+  const conf = a[0].messages[0];
+  const change = pick([conf], "改時間");
+  const c = await press(t, env, change, { datetime: "2026-12-10T09:00" });
+  assert.match(c[0].messages[0].text, /已改成 12\/10（四）09:00 提醒：帶傘\n（原本 明天 12\/8（二）08:00）/);
+  assert.equal(rows(env, "SELECT due_at FROM reminders ORDER BY id")[0].due_at, Date.parse("2026-12-10T09:00:00+08:00"));
+  assert.equal(rows(env, "SELECT * FROM reminders").length, 2);
+  assert.match((await press(t, env, change, { datetime: "2026-12-07T11:00" }))[0].messages[0].text, /已經過了/);
+
+  // 提醒列表：每筆有「改 #n 時間」選擇器
+  const list = await say(t, env, "提醒列表");
+  const items = quickOf(list.msgs[0]);
+  assert.deepEqual(items.map((i) => i.label.slice(0, 6)), ["⏰ 改 #2", "取消 #2 ", "⏰ 改 #1", "取消 #1 "]);   // 依提醒時間排序
+  const r2 = await press(t, env, items[0], { datetime: "2026-12-20T07:15" });
+  assert.match(r2[0].messages[0].text, /12\/20（日）07:15/);
+  assert.equal(rows(env, "SELECT due_at FROM reminders WHERE num = 2")[0].due_at, Date.parse("2026-12-20T07:15:00+08:00"));
+
+  // 已取消 / 別的聊天室：不能改
+  await say(t, env, "取消提醒 1");
+  assert.match((await press(t, env, change, { datetime: "2026-12-11T09:00" }))[0].messages[0].text, /已經送出或取消/);
+  const other = await press(t, env, items[0], { datetime: "2026-12-21T09:00" }, { chat: GUEST });
+  assert.equal(other.length, 0, "未授權聊天室安靜");
+});
+
+test("picker: 花費「📅 改日期」", async (t) => {
+  const env = makeEnv();
+  const a = await say(t, env, "花 85 午餐");
+  const labels = quickOf(a.msgs[0]).map((x) => x.label);
+  assert.deepEqual(labels, ["↩️ 撤銷", "📅 改日期", "💰 本月花費", "📷 存單據"]);
+  const p = pick(a.msgs, "改日期");
+  assert.deepEqual([p.mode, p.initial, p.max, p.min], ["date", "2026-12-07", "2026-12-07", undefined]);
+
+  const r = await press(t, env, p, { date: "2026-12-05" });
+  assert.match(r[0].messages[0].text, /已修改 #1\n午餐 \$85（餐飲｜12\/7）\n→ 午餐 \$85（餐飲｜12\/5）/);
+  assert.equal(rows(env, "SELECT spent_on FROM expenses")[0].spent_on, "2026-12-05");
+  assert.ok(pick(r[0].messages, "改日期"), "改完還能再改");
+  assert.match((await press(t, env, p, { date: "2026-12-08" }))[0].messages[0].text, /不能選未來/);
+  assert.match((await press(t, env, p))[0].messages[0].text, /沒有收到日期/);
+  assert.equal(rows(env, "SELECT spent_on FROM expenses")[0].spent_on, "2026-12-05");
+
+  // 別的聊天室的 id 改不到；刪掉後也改不到
+  await press(t, env, p, { date: "2026-12-01" }, { chat: GUEST });
+  assert.equal(rows(env, "SELECT spent_on FROM expenses")[0].spent_on, "2026-12-05");
+  await say(t, env, "刪除花費 1");
+  assert.match((await press(t, env, p, { date: "2026-12-01" }))[0].messages[0].text, /已經刪除/);
+});
+
+test("picker: 每天照片「📅 存到別天」", async (t) => {
+  const env = makeEnv();
+  const ask = await say(t, env, "照片");
+  assert.deepEqual(quickOf(ask.msgs[0]).map((x) => x.label), ["📷 拍照", "🖼 相簿", "📅 存到別天"]);
+  const p = pick(ask.msgs, "存到別天");
+  assert.deepEqual([p.mode, p.max], ["date", "2026-12-07"]);
+  const r = await press(t, env, p, { date: "2026-12-03" });
+  assert.match(r[0].messages[0].text, /接下來 5 分鐘.*存到 .*12\/3/);
+  await sendEvents(t, env, [{ image: true }]);
+  assert.equal(rows(env, "SELECT day FROM day_photos")[0].day, "2026-12-03");
+  assert.match((await press(t, env, p, { date: "2026-12-09" }))[0].messages[0].text, /不能選未來/);
+  assert.match((await press(t, env, p))[0].messages[0].text, /沒有收到日期/);
+});
+
+test("picker: 記事「⏰ 設提醒」與帶日期記事的「⏰ 改時間」", async (t) => {
+  const env = makeEnv();
+  // 沒有日期的記事：可以事後設提醒
+  const n = await say(t, env, "記 買 牛奶");
+  const setRem = pick(n.msgs, "設提醒");
+  assert.ok(setRem, "記事回覆有設提醒選擇器");
+  assert.equal(JSON.parse(setRem.data).a, "nrem");
+  const r = await press(t, env, setRem, { datetime: "2026-12-08T18:30" });
+  assert.match(r[0].messages[0].text, /12\/8（二）18:30 提醒：🛒 買：牛奶/);
+  const rem = rows(env, "SELECT * FROM reminders")[0];
+  assert.deepEqual([rem.due_at, rem.note_ids], [Date.parse("2026-12-08T18:30:00+08:00"), "1"]);
+  assert.match((await press(t, env, setRem, { datetime: "2026-12-07T09:00" }))[0].messages[0].text, /已經過了/);
+  // 記事刪掉後不能設
+  await say(t, env, "完成 1");
+  assert.match((await press(t, env, setRem, { datetime: "2026-12-09T09:00" }))[0].messages[0].text, /已經刪除或完成/);
+  assert.equal(rows(env, "SELECT * FROM reminders").length, 1);
+
+  // 帶日期的記事：已經有提醒 → 提供「改時間」而不是「設提醒」
+  const d = await say(t, env, "明天帶月餅");
+  const change = pick(d.msgs, "改時間");
+  assert.ok(change && !pick(d.msgs, "設提醒"));
+  const c = await press(t, env, change, { datetime: "2026-12-08T07:00" });
+  assert.match(c[0].messages[0].text, /已改成 明天 12\/8（二）07:00 提醒：/);
+  assert.equal(rows(env, "SELECT due_at FROM reminders WHERE note_ids = '2'")[0].due_at, Date.parse("2026-12-08T07:00:00+08:00"));
+  assert.equal(rows(env, "SELECT * FROM reminders").length, 2);
 });
