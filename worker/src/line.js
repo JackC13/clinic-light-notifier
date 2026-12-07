@@ -32,9 +32,9 @@ async function call(env, path, payload) {
   });
   if (!res.ok) {
     const body = await res.text();
-    console.error(`LINE ${path} ${res.status}: ${body}`);
+    console.error(`LINE ${path} 失敗 ${res.status}: ${body}`);
   }
-  return res.ok;
+  return { ok: res.ok, status: res.status };
 }
 
 // LINE 單則文字上限 5000 字
@@ -65,16 +65,42 @@ export function reply(env, replyToken, msgs) {
   const messages = (Array.isArray(msgs) ? msgs : [msgs])
     .map((m) => (typeof m === "string" ? textMsg(m) : m))
     .slice(0, 5);
-  return call(env, "/v2/bot/message/reply", { replyToken, messages });
+  return call(env, "/v2/bot/message/reply", { replyToken, messages }).then((r) => r.ok);
 }
 
-/** 主動推播：計入每月額度（群組按人數計），多則合併成一則送出 */
-export function push(env, to, texts) {
-  if (!texts.length) return Promise.resolve(true);
-  return call(env, "/v2/bot/message/push", {
-    to,
-    messages: [{ type: "text", text: clip(texts.join("\n")) }],
-  });
+/** 主動推播：計入每月額度（群組按人數計），多則合併成一則送出。回傳 { ok, status }；網路錯誤 status 為 0 */
+export async function push(env, to, texts) {
+  if (!texts.length) return { ok: true, status: 200 };
+  try {
+    return await call(env, "/v2/bot/message/push", {
+      to,
+      messages: [{ type: "text", text: clip(texts.join("\n")) }],
+    });
+  } catch (e) {
+    console.error("LINE push 網路錯誤：", e);
+    return { ok: false, status: 0 };
+  }
+}
+
+/** 本月推播額度與已用量（唯讀、不計額度）；拿不到回傳 null */
+export async function getQuota(env) {
+  const headers = { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` };
+  try {
+    const [q, c] = await Promise.all([
+      fetch(apiBase(env) + "/v2/bot/message/quota", { headers }),
+      fetch(apiBase(env) + "/v2/bot/message/quota/consumption", { headers }),
+    ]);
+    if (!q.ok || !c.ok) {
+      console.error(`LINE 額度查詢失敗 ${q.status}/${c.status}`);
+      return null;
+    }
+    const quota = await q.json();
+    const used = (await c.json()).totalUsage ?? 0;
+    return { type: quota.type, limit: quota.type === "limited" ? quota.value : null, used };
+  } catch (e) {
+    console.error("LINE 額度查詢錯誤：", e);
+    return null;
+  }
 }
 
 /** 取得成員的顯示名稱（群組 / 多人聊天室 / 一對一）；拿不到回傳 null。不佔推播額度 */
@@ -118,7 +144,7 @@ export async function getContent(env, messageId, preview = false) {
 
 /** 「輸入中…」動畫（只有一對一聊天有效） */
 export function showLoading(env, chatId, seconds = 20) {
-  return call(env, "/v2/bot/chat/loading/start", { chatId, loadingSeconds: seconds }).catch(() => false);
+  return call(env, "/v2/bot/chat/loading/start", { chatId, loadingSeconds: seconds }).then((r) => r.ok, () => false);
 }
 
 export function imageMsg(url, previewUrl = url) {

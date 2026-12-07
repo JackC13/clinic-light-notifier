@@ -153,7 +153,7 @@ export function parseCommand(raw, now = Date.now()) {
     ?? q.match(/^(?:我們?|大家)?(?:還)?有(?:什麼|甚麼|啥|哪些)(?:東西)?(?:要|需要|得)?(出國(?:要)?帶|出國(?:要)?買|買|帶)(?:的)?$/);
   if (ask) return { cmd: "notes", category: /出國/.test(ask[1]) ? "trip" : ask[1] === "買" ? "buy" : "bring" };
   if (["完成", "勾", "done"].includes(key)) {
-    const ids = tokens.join(" ").match(/\d+/g)?.map(Number) ?? [];
+    const ids = (tokens.join(" ").match(/\d+/g)?.map(Number) ?? []).slice(0, 20);
     if (!ids.length) return { cmd: "usage", reason: "格式：完成 3（可一次多筆：完成 3 5 7）" };
     return { cmd: "noteDone", ids };
   }
@@ -185,6 +185,7 @@ export function parseCommand(raw, now = Date.now()) {
     return { cmd: "label", id: parseInt(m[1], 10), text: m[2].trim().slice(0, 60) || null };
   }
 
+  if (/^(?:推播)?額度$/.test(text)) return { cmd: "quota" };
   if (["診斷", "debug"].includes(key)) {
     const terms = parseTerms(tokens);
     return { cmd: "diagnose", hosp: terms.hosp, ampm: terms.ampm };
@@ -203,6 +204,8 @@ function parseRemind(text, now) {
   const w = parseWhen(s, now);
   if (!w) {
     if (!explicit || !s) return null;
+    // 「提醒 5」：只有數字不是要記的事，多半是想看／取消提醒
+    if (/^[\d\s#,、，]+$/.test(s)) return { cmd: "usage", reason: "要提醒什麼呢？例：提醒 明天 8點 帶傘（看提醒：提醒列表；取消：取消提醒 3）" };
     // 「提醒大家記得帶口罩」沒有時間 → 當一般記事
     return parseNaturalNote(text) ? null : { cmd: "usage", reason: "格式：提醒 明天 8點 帶傘（日期、時間寫在前面）" };
   }
@@ -548,7 +551,6 @@ export const HELP = [
   "▶ 記帳 woolworths 牛奶、吐司 539台幣　/　剛剛花了 120 停車",
   "▶ 花費　/　花費 上個月　/　花費 12/7",
   "▶ 照片　（5 分鐘內傳的照片／單據存到今天）／照片 12/7（看那天）",
-  "▶ 完成 3 $45　（買好了順便記花費）",
   "▶ 花費 說明　（完整用法）",
   "",
   "⏰ 提醒",

@@ -3,7 +3,7 @@
 //   scheduled : 每分鐘檢查到期的追蹤，抓燈號、推播
 
 import { parseCommand, parseBulkDone, HELP, NOTE_HELP, NOTE_CATEGORIES, AI_HELP } from "./commands.js";
-import { verifySignature, reply, push, textMsg, quickPostback, quickText, getContent, imageMsg, quickCamera, quickCameraRoll, showLoading } from "./line.js";
+import { verifySignature, reply, push, textMsg, quickPostback, quickText, getContent, imageMsg, quickCamera, quickCameraRoll, showLoading, getQuota } from "./line.js";
 import { aiProvider, chat, parseAiOutput, parseTaipeiTime, buildSystemPrompt, transcribe, toBase64 } from "./ai.js";
 import {
   HOSPITALS, AMPM, hospitalName, currentAmpm, fetchTable, fetchDetail, diagnose, parseDetailUrl, detailUrl, baseUrl,
@@ -121,10 +121,31 @@ async function handleEvent(event, env, origin) {
   try {
     out = await runCommand(cmd, ctx);
   } catch (e) {
-    console.error(e);
+    console.error("指令處理失敗:", cmd.cmd, e);
     out = `❌ 發生錯誤：${e.message}`;
   }
+  const notice = await takeQuotaNotice(env, chatId);
+  if (notice) out = [...(Array.isArray(out) ? out : out ? [out] : []), notice].slice(-5);
   if (out) await reply(env, event.replyToken, out);
+}
+
+// ── 推播額度用完的提醒：push 回 429 就記旗標，下一次回覆（免費）時告知一次 ──
+const QUOTA_NOTICE = "⚠️ 這個月 LINE 推播額度用完了，提醒和看診通知可能收不到";
+
+async function flagQuotaExhausted(env, chatId, now) {
+  await env.DB.prepare("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, '1', ?)")
+    .bind(`quota_notice:${chatId}`, now).run();
+}
+
+async function takeQuotaNotice(env, chatId) {
+  try {
+    const key = `quota_notice:${chatId}`;
+    const r = await env.DB.prepare("DELETE FROM kv WHERE key = ?").bind(key).run();
+    return r.meta.changes ? QUOTA_NOTICE : null;
+  } catch (e) {
+    console.error("額度提醒旗標讀取失敗:", e);
+    return null;
+  }
 }
 
 /** 會用到推播的操作（看診追蹤、定時提醒）；帶日期的記事和 AI 動作另外在各自的地方擋 */
@@ -156,7 +177,8 @@ async function runCommand(cmd, ctx) {
     case "postback": return onPostback(cmd.data, ctx);
     case "notes": return notesReply(ctx, null, [], cmd.category ?? null);
     case "noteAdd": return noteAdd(cmd, ctx);
-    case "noteDone": return noteDone(cmd, ctx);
+    case "noteDone": return noteDone({ ...cmd, ids: cmd.ids.slice(0, 20) }, ctx);
+    case "quota": return quotaReply(ctx);
     case "noteClear": return noteClear(cmd, ctx);
     case "noteBulkDone": return noteBulkAsk(cmd, ctx);
     case "noteEdit": return noteEdit(cmd, ctx);
@@ -905,7 +927,7 @@ async function capture(cmd, ctx) {
       found = parseCapture(raw);
     }
   } catch (e) {
-    console.error("capture:", e);
+    console.error("口語記事（capture/Gemini）失敗:", e);
   }
   if (!found) return fallback();
   return noteAdd({ cmd: "noteAdd", ...found, natural: true, viaAi: true }, ctx);
@@ -941,7 +963,7 @@ async function onVoice(cmd, ctx) {
     const a = await getContent(env, cmd.messageId);
     text = await transcribe(env, toBase64(a.body), "audio/m4a");
   } catch (e) {
-    console.error("voice:", e);
+    console.error("語音聽寫（Gemini）失敗:", e);
     return say(`🎤 聽寫失敗：${e.message}`);
   }
   text = text.replace(/[。．.]+$/, "").trim();
@@ -1043,7 +1065,7 @@ async function aiChat(cmd, ctx) {
   try {
     out = parseAiOutput(await chat(env, system, messages, images));
   } catch (e) {
-    console.error("AI:", e);
+    console.error("小弟（AI/Gemini）失敗:", e);
     return `🤖 AI 暫時無法回應：${e.name === "TimeoutError" ? "等太久了，請再試一次" : e.message}`;
   }
 
@@ -1157,22 +1179,52 @@ async function noteSummary(env, chatId, noteIds) {
     .join("｜");
 }
 
-/** 到期的提醒 → { chatId: [訊息] }；連結的記事都完成了就不提醒 */
+const REMINDER_MAX_TRIES = 10;
+
+/** 到期的提醒 → Map<chatId, { msgs, reminders }>；連結的記事都完成了就不提醒。這裡不刪提醒，推播成功後才刪 */
 async function dueReminders(env, now) {
   const { results } = await env.DB.prepare("SELECT * FROM reminders WHERE due_at <= ? ORDER BY due_at LIMIT 50").bind(now).all();
   const out = new Map();
-  if (!results.length) return out;
+  const skip = [];
   for (const r of results) {
     let text = r.text;
     if (r.note_ids) {
       text = await noteSummary(env, r.chat_id, r.note_ids);
-      if (!text) continue;
+      if (!text) { skip.push(r.id); continue; }
     }
-    out.set(r.chat_id, [...(out.get(r.chat_id) ?? []), `⏰ 提醒：${text}`]);
+    const cur = out.get(r.chat_id) ?? { msgs: [], reminders: [] };
+    cur.msgs.push(`⏰ 提醒：${text}`);
+    cur.reminders.push(r);
+    out.set(r.chat_id, cur);
   }
-  const marks = results.map(() => "?").join(",");
-  await env.DB.prepare(`DELETE FROM reminders WHERE id IN (${marks})`).bind(...results.map((r) => r.id)).run();
+  if (skip.length) await env.DB.prepare(`DELETE FROM reminders WHERE id IN (${skip.map(() => "?").join(",")})`).bind(...skip).run();
   return out;
+}
+
+/** 推播成功：刪掉這些提醒；失敗：一分鐘後重試，試滿 REMINDER_MAX_TRIES 次就放棄 */
+async function settleReminders(env, reminders, ok, now) {
+  if (!reminders.length) return;
+  const db = env.DB;
+  const ids = reminders.map((r) => r.id);
+  const marks = ids.map(() => "?").join(",");
+  const keys = ids.map((id) => `remtry:${id}`);
+  if (ok) {
+    await db.prepare(`DELETE FROM reminders WHERE id IN (${marks})`).bind(...ids).run();
+    await db.prepare(`DELETE FROM kv WHERE key IN (${marks})`).bind(...keys).run();
+    return;
+  }
+  for (const r of reminders) {
+    const key = `remtry:${r.id}`;
+    const tries = parseInt((await db.prepare("SELECT value FROM kv WHERE key = ?").bind(key).first())?.value ?? "0", 10) + 1;
+    if (tries >= REMINDER_MAX_TRIES) {
+      console.error(`提醒 #${r.num ?? r.id}（${r.chat_id}）推播失敗 ${tries} 次，放棄：${r.text}`);
+      await db.prepare("DELETE FROM reminders WHERE id = ?").bind(r.id).run();
+      await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run();
+    } else {
+      await db.prepare("UPDATE reminders SET due_at = ? WHERE id = ?").bind(now + 60_000, r.id).run();
+      await db.prepare("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)").bind(key, String(tries), now).run();
+    }
+  }
 }
 
 // ── 記事附圖 ──
@@ -1262,10 +1314,15 @@ async function setLabel(cmd, ctx) {
 
 export async function tick(env, now) {
   const cfg = loadConfig(env);
-  await env.DB.prepare("DELETE FROM pending WHERE expires_at < ?").bind(now).run();
-  await env.DB.prepare("DELETE FROM pending_photo WHERE expires_at < ?").bind(now).run();
-  await env.DB.prepare("DELETE FROM pending_day_photo WHERE expires_at < ?").bind(now).run();
-  await env.DB.prepare("DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?").bind(now - BULK_TTL).run();
+  // 清理失敗不能害到這一分鐘的追蹤和提醒
+  const cleanups = [
+    ["DELETE FROM pending WHERE expires_at < ?", now],
+    ["DELETE FROM pending_photo WHERE expires_at < ?", now],
+    ["DELETE FROM pending_day_photo WHERE expires_at < ?", now],
+    ["DELETE FROM kv WHERE key LIKE 'bulk:%' AND updated_at < ?", now - BULK_TTL],
+  ];
+  await Promise.allSettled(cleanups.map(async ([sql, arg]) => env.DB.prepare(sql).bind(arg).run()))
+    .then((rs) => rs.forEach((r) => r.status === "rejected" && console.error("tick 清理失敗:", r.reason)));
   // 每小時清一次舊資料：歷史保留 1 年、照片編號保留 1 天
   if (now % 3_600_000 < 60_000) {
     await env.DB.batch([
@@ -1275,38 +1332,82 @@ export async function tick(env, now) {
     await cleanupPhotos(env, now).catch((e) => console.error("photo cleanup:", e));
   }
 
-  // 到期的提醒
-  let byChat = new Map();
+  // 每個聊天室這一分鐘要推的東西：訊息、到期提醒（推成功才刪）、追蹤的狀態寫入（推成功才寫）
+  const byChat = new Map();
+  const slot = (chat) => {
+    if (!byChat.has(chat)) byChat.set(chat, { msgs: [], reminders: [], commits: [] });
+    return byChat.get(chat);
+  };
+
   try {
-    byChat = await dueReminders(env, now);
+    for (const [chat, r] of await dueReminders(env, now)) {
+      const c = slot(chat);
+      c.msgs.push(...r.msgs);
+      c.reminders.push(...r.reminders);
+    }
   } catch (e) {
     console.error("reminders:", e);
   }
 
-  const { results } = await env.DB.prepare(
-    "SELECT * FROM trackings WHERE next_check_at <= ? ORDER BY next_check_at LIMIT ?",
-  ).bind(now, MAX_PER_TICK).all();
+  let results = [];
+  try {
+    ({ results } = await env.DB.prepare(
+      "SELECT * FROM trackings WHERE next_check_at <= ? ORDER BY next_check_at LIMIT ?",
+    ).bind(now, MAX_PER_TICK).all());
+  } catch (e) {
+    console.error("trackings 查詢失敗:", e);
+  }
 
   // 同院區同時段只抓一次列表
   const ctx = { env, now, tables: new Map() };
   const settled = await Promise.allSettled(results.map((row) => checkOne(row, cfg, ctx)));
 
   // 同一個群組在同一分鐘的通知合併成一則推播，節省額度
-  settled.forEach((s, i) => {
-    if (s.status === "rejected") return console.error(`tracking #${results[i].id}:`, s.reason);
-    if (!s.value.length) return;
-    const chat = results[i].chat_id;
-    byChat.set(chat, [...(byChat.get(chat) ?? []), ...s.value]);
-  });
-  // 快輪到時（剩 5 以內、預計叫號、輪到了），附上「帶」的記事
-  for (const [chat, msgs] of byChat) {
-    if (!msgs.some((m) => /🟠|🔴|預計叫號|輪到了/.test(m))) continue;
-    const { results: bring } = await env.DB.prepare("SELECT text FROM notes WHERE chat_id = ? AND category = 'bring' ORDER BY id")
-      .bind(chat).all();
-    if (bring.length) msgs.push(`🎒 記得帶：${bring.map((n) => n.text).join("、")}`);
+  for (const [i, s] of settled.entries()) {
+    const row = results[i];
+    if (s.status === "rejected") { console.error(`tracking #${row.id}:`, s.reason); continue; }
+    const { messages, commit } = s.value;
+    if (!messages.length) {
+      await commit().catch((e) => console.error(`tracking #${row.id} 寫入失敗:`, e));
+      continue;
+    }
+    // 追蹤已經過了期限很久還送不出去就不再重試，免得永遠卡住
+    const stale = ctx.now - row.created_at > (cfg.maxHours + 1) * 3_600_000;
+    const c = slot(row.chat_id);
+    c.msgs.push(...messages);
+    c.commits.push({ row, commit, stale });
   }
-  const muted = byChat.size ? await mutedChats(env) : new Set();
-  await Promise.allSettled([...byChat].filter(([chat]) => !muted.has(chat)).map(([chat, msgs]) => push(env, chat, msgs)));
+  // 快輪到時（剩 5 以內、預計叫號、輪到了），附上「帶」的記事
+  for (const [chat, c] of byChat) {
+    if (!c.msgs.some((m) => /🟠|🔴|預計叫號|輪到了/.test(m))) continue;
+    try {
+      const { results: bring } = await env.DB.prepare("SELECT text FROM notes WHERE chat_id = ? AND category = 'bring' ORDER BY id")
+        .bind(chat).all();
+      if (bring.length) c.msgs.push(`🎒 記得帶：${bring.map((n) => n.text).join("、")}`);
+    } catch (e) {
+      console.error("帶的記事查詢失敗:", e);
+    }
+  }
+  let muted = new Set();
+  try {
+    muted = byChat.size ? await mutedChats(env) : muted;
+  } catch (e) {
+    console.error("mutedChats 失敗:", e);
+  }
+  await Promise.allSettled([...byChat].map(async ([chat, c]) => {
+    // 不推播的聊天室（受邀且沒開推播）：照舊直接處理掉
+    const res = muted.has(chat) ? { ok: true, status: 200 } : await push(env, chat, c.msgs);
+    if (!res.ok) {
+      console.error(`推播失敗 ${chat} (HTTP ${res.status})：${c.reminders.length} 則提醒、${c.commits.length} 筆追蹤通知，稍後重試`);
+      if (res.status === 429) await flagQuotaExhausted(env, chat, now).catch((e) => console.error("額度旗標寫入失敗:", e));
+    }
+    await settleReminders(env, c.reminders, res.ok, now).catch((e) => console.error("提醒結算失敗:", e));
+    for (const { row, commit, stale } of c.commits) {
+      if (!res.ok && !stale) continue;   // 沒推出去就不更新狀態，下一分鐘再算一次再推
+      if (!res.ok) console.error(`追蹤 #${row.id} 通知一直送不出去，放棄`);
+      await commit().catch((e) => console.error(`tracking #${row.id} 寫入失敗:`, e));
+    }
+  }));
 }
 
 const merge = (a, b) => ({ ...a, ...b, update: { ...a.update, ...b.update }, messages: [...a.messages, ...b.messages] });
@@ -1341,16 +1442,20 @@ async function evaluate(row, c, cfg, ctx) {
   return { ...base, update: { ...extra.update, ...base.update }, messages: [...base.messages, ...extra.messages] };
 }
 
-/** 檢查一筆追蹤，更新資料庫，回傳要推播的訊息 */
+/** 檢查一筆追蹤；回傳 { messages, commit }，commit 才會寫資料庫（有通知時要等推播成功才呼叫） */
 async function checkOne(row, cfg, ctx) {
   const db = ctx.env.DB;
   if (!row.service_id || isExpired(row, cfg, ctx.now)) {
-    await db.prepare("DELETE FROM trackings WHERE id = ?").bind(row.id).run();
-    await logHistory({ ...ctx, chatId: row.chat_id }, [{ kind: "track", action: "end", ref_id: row.id,
-      text: `${title(row)} ${row.my_number} 號（超過 ${cfg.maxHours} 小時自動移除）` }], { system: true });
-    return [row.service_id
-      ? `⏹ ${title(row)}｜已追蹤超過 ${cfg.maxHours} 小時，自動移除（最後燈號 ${row.last_number ?? "未知"}，你是 ${row.my_number} 號）`
-      : `⏹ #${row.num ?? row.id}｜舊版追蹤資料，已移除，請重新追蹤`];
+    return {
+      messages: [row.service_id
+        ? `⏹ ${title(row)}｜已追蹤超過 ${cfg.maxHours} 小時，自動移除（最後燈號 ${row.last_number ?? "未知"}，你是 ${row.my_number} 號）`
+        : `⏹ #${row.num ?? row.id}｜舊版追蹤資料，已移除，請重新追蹤`],
+      commit: async () => {
+        await db.prepare("DELETE FROM trackings WHERE id = ?").bind(row.id).run();
+        await logHistory({ ...ctx, chatId: row.chat_id }, [{ kind: "track", action: "end", ref_id: row.id,
+          text: `${title(row)} ${row.my_number} 號（超過 ${cfg.maxHours} 小時自動移除）` }], { system: true });
+      },
+    };
   }
 
   let result;
@@ -1362,19 +1467,29 @@ async function checkOne(row, cfg, ctx) {
     result = onFailure(row, cfg, ctx.now, e.message);
   }
 
-  if (result.done) {
-    await db.prepare("DELETE FROM trackings WHERE id = ?").bind(row.id).run();
-    const why = result.messages.find((m) => /輪到|看診中|過號|不在候診/.test(m))?.match(/輪到了|看診中|已過號|過號|不在候診清單/)?.[0];
-    await logHistory({ ...ctx, chatId: row.chat_id }, [{ kind: "track", action: "end", ref_id: row.id,
-      text: `${title(row)} ${row.my_number} 號${why ? `（${why}）` : ""}` }], { system: true });
-  } else {
-    const keys = Object.keys(result.update);
-    if (keys.length) {
-      await db.prepare(`UPDATE trackings SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`)
-        .bind(...keys.map((k) => result.update[k]), row.id).run();
+  const commit = async () => {
+    if (result.done) {
+      await db.prepare("DELETE FROM trackings WHERE id = ?").bind(row.id).run();
+      const why = result.messages.find((m) => /輪到|看診中|過號|不在候診/.test(m))?.match(/輪到了|看診中|已過號|過號|不在候診清單/)?.[0];
+      await logHistory({ ...ctx, chatId: row.chat_id }, [{ kind: "track", action: "end", ref_id: row.id,
+        text: `${title(row)} ${row.my_number} 號${why ? `（${why}）` : ""}` }], { system: true });
+    } else {
+      const keys = Object.keys(result.update);
+      if (keys.length) {
+        await db.prepare(`UPDATE trackings SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`)
+          .bind(...keys.map((k) => result.update[k]), row.id).run();
+      }
     }
-  }
-  return result.messages;
+  };
+  return { messages: result.messages, commit };
+}
+
+/** 「額度」：本月 LINE 推播額度與已用量（唯讀，用 reply 回覆，不計額度） */
+async function quotaReply(ctx) {
+  const q = await getQuota(ctx.env);
+  if (!q) return "❌ 查不到 LINE 推播額度，稍後再試";
+  if (q.limit === null) return `📨 本月 LINE 推播：已用 ${q.used} 則（沒有上限）`;
+  return `📨 本月 LINE 推播：已用 ${q.used} / ${q.limit} 則（剩 ${Math.max(q.limit - q.used, 0)}）\n群組推播按人數計算，每次追蹤通知約會用掉好幾則`;
 }
 
 // 測試用
