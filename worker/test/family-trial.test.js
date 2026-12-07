@@ -267,3 +267,12 @@ test("B10: 額度已滿時群組語音不再聽寫", async (t) => {
   const r = await send(t, env, { audio: true }, { voice: "小弟 你好" });
   assert.equal(r.gemini, 0);
 });
+
+test("N4: 提醒內容裡有「週／周／下個月／月底」不拒絕，照常回問時間", () => {
+  for (const t of ["提醒 打給周阿姨", "提醒 週會資料", "提醒 帶 月底報表", "提醒 問房東下個月租金", "提醒阿公明天吃藥",
+    "提醒 繳週刊訂閱費", "提醒 買禮拜用的花", "提醒阿公晚上量血壓", "提醒媽媽 3點 接小孩"]) {
+    assert.equal(cmd(t)?.cmd, "remindAsk", t);
+  }
+  // 開頭是日期寫法但看不懂：仍然明說，不降級
+  for (const t of ["提醒 下週 繳費", "提醒 2/30 繳費"]) assert.equal(cmd(t)?.cmd, "usage", t);
+});
