@@ -249,13 +249,21 @@ npm run deploy
 | `PHOTO_RETENTION_DAYS` | （沒設＝永久保留） | 超過幾天的照片自動刪除（每小時最多清 8 張，花費紀錄不受影響） |
 | `INVITED_PHOTO_DAILY_LIMIT` | `10` | 受邀聊天室每天最多存幾張 |
 
-**部署**（要先跑 migration `0013`（花費可以標幣別，`expenses` 加 `currency` 欄），不然記帳會出錯）：
+**部署**（要先跑 migration `0014`（每個聊天室自己的編號，四張表加 `num` 欄），不然記事、花費、提醒、追蹤都會出錯）：
 
 ```bash
 nvm use
-npm run db:migrate     # 0012：expenses、chat_settings、day_photos、pending_day_photo；0013：expenses.currency
+npm run db:migrate     # 0012：expenses、chat_settings、day_photos、pending_day_photo；0013：expenses.currency；0014：notes / expenses / reminders / trackings.num
 npm run deploy
 ```
+
+### 🔢 編號（每個聊天室自己算）
+
+記事、花費、提醒、追蹤的 `#編號` 都是**這個聊天室**自己的：每個聊天室的第一筆都是 `#1`，記事和追蹤各自編號（所以才會有「兩邊都有會問你要刪哪個」）。
+
+- 新的一筆拿「目前最大編號 + 1」；刪掉最新的一筆，下一筆會用同一個號碼，刪中間的不補洞。照片的編號是「每天」的，照舊。
+- 資料庫裡的 `id` 還是全域的，只給內部和按鈕用：「↩️ 撤銷」「📷 附圖」「看圖」這些按鈕帶的是 `id`，所以舊的按鈕不會因為編號被重用而刪錯東西；使用者輸入的 `完成 3`、`刪除花費 2`、`取消 3` 等一律是聊天室編號。
+- migration `0014` 會依原本的 id 順序，在每個聊天室內從 1 開始補號（例：群組裡原本全域的花費 #2，若是這個群組的第一筆，之後就顯示成 #1）。
 
 ## 🔑 邀請碼：讓別人也能用
 

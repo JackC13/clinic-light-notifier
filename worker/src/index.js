@@ -19,6 +19,7 @@ import {
   expAdd, expDelete, expEdit, expQuery, expHelp, currencyCmd, monthTotal, dayPhotoAsk, dayPhotoOnImage, dayPhotoCaption,
   dayPhotoDelete, dayPhotoShow, dayPhotoList, dayPhotoById, cleanupPhotos,
 } from "./ledger.js";
+import { insertNumbered, refWhere } from "./seq.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
@@ -167,7 +168,7 @@ async function runCommand(cmd, ctx) {
     case "remindList": return remindList(ctx);
     case "remindCancel": return remindCancel(cmd.id, ctx);
     case "expAdd": return expAdd(cmd, ctx);
-    case "expDelete": return expDelete(cmd.id, ctx);
+    case "expDelete": return expDelete({ num: cmd.id }, ctx);
     case "expEdit": return expEdit(cmd, ctx);
     case "expQuery": return expQuery(cmd, ctx);
     case "expHelp": return expHelp();
@@ -177,8 +178,8 @@ async function runCommand(cmd, ctx) {
     case "dayPhotoShow": return dayPhotoShow(cmd, ctx);
     case "dayPhotoCaption": return dayPhotoCaption(cmd, ctx);
     case "dayPhotoDelete": return dayPhotoDelete(cmd, ctx);
-    case "photoAsk": return photoAsk(cmd.id, ctx);
-    case "photoShow": return photoShow(cmd.id, ctx);
+    case "photoAsk": return photoAsk({ num: cmd.id }, ctx);
+    case "photoShow": return photoShow({ num: cmd.id }, ctx);
     case "image": return onImage(cmd, ctx);
     case "audio": return onVoice(cmd, ctx);
     case "history": return historyReply(ctx, cmd);
@@ -378,9 +379,9 @@ function clinicsFlex(clinics, hosp, ampm, n) {
 async function onPostback(d, ctx) {
   if (d.a === "h") return guide({ hosp: d.h, number: d.n }, ctx);
   if (d.a === "p") return guide({ hosp: d.h, ampm: d.p, number: d.n }, ctx);
-  if (d.a === "photo") return photoAsk(Number(d.id), ctx);
+  if (d.a === "photo") return photoAsk({ id: Number(d.id) }, ctx);
   if (d.a === "hint") return HINTS[d.k] ?? null;
-  if (d.a === "expundo") return expDelete(Number(d.id), ctx, true);
+  if (d.a === "expundo") return expDelete({ id: Number(d.id) }, ctx, true);
   if (d.a === "dphoto") return dayPhotoById(Number(d.id), ctx);
   if (d.a === "bulk") return noteBulkAnswer(d, ctx);
   if (d.a === "undo" && Array.isArray(d.ids) && d.ids.length) {
@@ -449,15 +450,13 @@ async function addTracking(ctx, { hosp, ampm, sid, number, label = null }) {
     : c.number === null ? Infinity : number - c.number;
   const sent = loadConfig(ctx.env).thresholds.filter((th) => remaining <= th).join(",");
 
-  const res = await ctx.env.DB.prepare(
-    `INSERT INTO trackings (chat_id, url, my_number, label, hosp, ampm, service_id, doctor, room,
-       last_number, sent, by_checkin, checkin_state, ahead, ahead_left,
-       fail_count, fail_alerted, drop_alerted, created_at, next_check_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
-  ).bind(ctx.chatId, detailUrl(baseUrl(ctx.env), hosp, sid), number, label, hosp, ampm, sid, c.doctor, c.room,
-    c.number, sent, c.byCheckin ? 1 : 0, ci.state, ci.ahead ? JSON.stringify(ci.ahead) : null,
-    ci.ahead ? ci.ahead.length : null, ctx.now, ctx.now + 55_000).run();
-  const row = { id: res.meta.last_row_id, doctor: c.doctor, room: c.room, hosp, ampm, label };
+  const ins = await insertNumbered(ctx.env.DB, "trackings", ctx.chatId, {
+    url: detailUrl(baseUrl(ctx.env), hosp, sid), my_number: number, label, hosp, ampm, service_id: sid, doctor: c.doctor, room: c.room,
+    last_number: c.number, sent, by_checkin: c.byCheckin ? 1 : 0, checkin_state: ci.state,
+    ahead: ci.ahead ? JSON.stringify(ci.ahead) : null, ahead_left: ci.ahead ? ci.ahead.length : null,
+    fail_count: 0, fail_alerted: 0, drop_alerted: 0, created_at: ctx.now, next_check_at: ctx.now + 55_000,
+  });
+  const row = { id: ins.id, num: ins.num, doctor: c.doctor, room: c.room, hosp, ampm, label };
   await logHistory(ctx, [{ kind: "track", action: "add", ref_id: row.id, text: `${title(row)} ${number} 號` }]);
 
   const lines = [`✅ 已加入追蹤 ${title(row)}`, `你的號碼：${number}`];
@@ -473,7 +472,7 @@ async function addTracking(ctx, { hosp, ampm, sid, number, label = null }) {
   const { results: bring } = await ctx.env.DB.prepare("SELECT text FROM notes WHERE chat_id = ? AND category = 'bring' ORDER BY id")
     .bind(ctx.chatId).all();
   if (bring.length) lines.push("", `🎒 記得帶：${bring.map((n) => n.text).join("、")}`);
-  if (!label) lines.push("", `加備註：備註 ${row.id} 內容`);
+  if (!label) lines.push("", `加備註：備註 ${row.num} 內容`);
   return lines.join("\n");
 }
 
@@ -506,7 +505,7 @@ async function listReply(ctx) {
     const warn = (r.by_checkin ? "（依報到順序）" : "") + (r.fail_alerted ? "（⚠️ 讀取異常）" : "");
     lines.push("", title(r), `  你是 ${r.my_number} 號｜${s}${warn}｜${fmtTime(r.created_at)} 加入`);
   }
-  const quick = rows.map((r) => quickText(`取消 #${r.id}`, `取消 ${r.id}`));
+  const quick = rows.map((r) => quickText(`取消 #${r.num}`, `取消 ${r.num}`));
   return textMsg(lines.join("\n"), quick);
 }
 
@@ -518,13 +517,13 @@ async function cancel(cmd, ctx) {
     await logHistory(ctx, all.map((t) => ({ kind: "track", action: "cancel", ref_id: t.id, text: `${title(t)} ${t.my_number} 號` })));
     return r.meta.changes ? `🗑 已取消全部 ${r.meta.changes} 筆追蹤` : "目前沒有追蹤中的看診";
   }
-  const row = await db.prepare("SELECT * FROM trackings WHERE id = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
+  const row = await db.prepare("SELECT * FROM trackings WHERE num = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
   if (!row) {
-    const note = await db.prepare("SELECT text FROM notes WHERE id = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
+    const note = await db.prepare("SELECT text FROM notes WHERE num = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
     if (note) return textMsg(`追蹤裡沒有 #${cmd.id}。記事 #${cmd.id} 是「${note.text}」，要刪記事請用：刪除 ${cmd.id}`, [quickText(`🗑 刪除記事 #${cmd.id}`, `刪除 ${cmd.id}`)]);
     return `找不到 #${cmd.id}，輸入「列表」查看編號`;
   }
-  await db.prepare("DELETE FROM trackings WHERE id = ?").bind(cmd.id).run();
+  await db.prepare("DELETE FROM trackings WHERE id = ?").bind(row.id).run();
   await logHistory(ctx, [{ kind: "track", action: "cancel", ref_id: row.id, text: `${title(row)} ${row.my_number} 號` }]);
   return `🗑 已取消 ${title(row)}，${row.my_number} 號`;
 }
@@ -676,14 +675,14 @@ async function notesReply(ctx, header = null, extraQuick = [], category = null) 
     const items = results.filter((n) => n.category === c.key);
     if (!items.length) continue;
     if (!only) lines.push("", `${c.icon} ${c.name}`);
-    lines.push(...items.map((n) => `${only ? "" : "  "}#${n.id} ${n.text}${n.image_key ? " 📷" : ""}${dueMark(n.id)}`));
+    lines.push(...items.map((n) => `${only ? "" : "  "}#${n.num} ${n.text}${n.image_key ? " 📷" : ""}${dueMark(n.id)}`));
   }
   lines.push("", "完成：完成 編號（可多筆）", "修改：改 編號 新內容");
   if (only && all.length > results.length) lines.push(`其他分類還有 ${all.length - results.length} 筆，輸入「記事」看全部`);
   const quick = [
     ...extraQuick,
-    ...results.filter((n) => n.image_key).map((n) => quickText(`🖼 看圖 #${n.id} ${n.text}`, `看圖 ${n.id}`)),
-    ...results.map((n) => quickText(`完成 #${n.id} ${n.text}`, `完成 ${n.id}`)),
+    ...results.filter((n) => n.image_key).map((n) => quickText(`🖼 看圖 #${n.num} ${n.text}`, `看圖 ${n.num}`)),
+    ...results.map((n) => quickText(`完成 #${n.num} ${n.text}`, `完成 ${n.num}`)),
   ];
   return textMsg(lines.join("\n"), quick);
 }
@@ -693,27 +692,31 @@ async function noteAdd(cmd, ctx) {
   const entries = cmd.entries ?? cmd.items.map((text) => ({ category: cmd.category, text }));
   const count = (await db.prepare("SELECT COUNT(*) AS n FROM notes WHERE chat_id = ?").bind(ctx.chatId).first()).n;
   if (count + entries.length > MAX_NOTES_PER_CHAT) return `❌ 記事最多 ${MAX_NOTES_PER_CHAT} 筆，請先完成一些`;
-  const results = await db.batch(entries.map((e) =>
-    db.prepare("INSERT INTO notes (chat_id, category, text, created_at) VALUES (?, ?, ?, ?)").bind(ctx.chatId, e.category, e.text, ctx.now)));
-
-  const ids = results.map((r) => r.meta.last_row_id);
+  // 一筆一筆寫：每筆都配這個聊天室的下一個編號（同時有別的事件也在記，撞號會自動重試）
+  const ids = [], nums = [];
+  for (const e of entries) {
+    const r = await insertNumbered(db, "notes", ctx.chatId, { category: e.category, text: e.text, created_at: ctx.now });
+    ids.push(r.id);
+    nums.push(r.num);
+  }
   await logHistory(ctx, noteHist("add", entries.map((e, i) => ({ ...e, id: ids[i] }))));
   // 依分類整理：「🎒 帶：保鮮盒｜🛒 買：麵、晚餐」（提醒文字用，不含編號）
   const group = (fmt) => NOTE_CATEGORIES
-    .map((c) => ({ c, items: entries.map((e, i) => ({ ...e, id: ids[i] })).filter((e) => e.category === c.key) }))
+    .map((c) => ({ c, items: entries.map((e, i) => ({ ...e, id: ids[i], num: nums[i] })).filter((e) => e.category === c.key) }))
     .filter((x) => x.items.length)
     .map(({ c, items }) => `${c.icon} ${c.name}：${items.map(fmt).join("、")}`);
   const parts = group((e) => e.text);
   // 回覆附上編號，不用再查一次就能「完成 12」
-  let head = `已記下 ${group((e) => `#${e.id} ${e.text}`).join("｜")}`;
+  let head = `已記下 ${group((e) => `#${e.num} ${e.text}`).join("｜")}`;
   if (cmd.remindAt) {
     if (!ctx.canPush) {
       head += `\n${PUSH_OFF}`;
     } else if (cmd.remindAt <= ctx.now + 30_000) {
       head += `\n（${formatWhen(cmd.remindAt, ctx.now)} 已經過了，沒有設提醒）`;
     } else {
-      await db.prepare("INSERT INTO reminders (chat_id, text, due_at, note_ids, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(ctx.chatId, parts.join("｜"), cmd.remindAt, ids.join(","), ctx.userId, ctx.now).run();
+      await insertNumbered(db, "reminders", ctx.chatId, {
+        text: parts.join("｜"), due_at: cmd.remindAt, note_ids: ids.join(","), created_by: ctx.userId, created_at: ctx.now,
+      });
       head += `\n⏰ ${formatWhen(cmd.remindAt, ctx.now)} 提醒`;
     }
   }
@@ -722,10 +725,10 @@ async function noteAdd(cmd, ctx) {
     quickPostback(ids.length > 1 ? `📷 ${entries[i].text}` : "📷 附圖", { a: "photo", id }, `附圖給「${entries[i].text}」`));
   if (!cmd.natural) return notesReply(ctx, head, photoQuick);
   // AI 判斷記下的：講清楚是小弟記的，按鈕消失後也能打字刪掉
-  if (cmd.viaAi) head = `🤖 ${head}\n記錯了按「撤銷」，或輸入：刪除 ${ids.join(" ")}`;
+  if (cmd.viaAi) head = `🤖 ${head}\n記錯了按「撤銷」，或輸入：刪除 ${nums.join(" ")}`;
 
   // 口語觸發：簡短回覆，附「撤銷」與「完成」按鈕（快速回覆最多 13 個）
-  const doneQuick = ids.slice(0, 4).map((id, i) => quickText(`✔️ 完成 #${id} ${entries[i].text}`, `完成 ${id}`));
+  const doneQuick = ids.slice(0, 4).map((id, i) => quickText(`✔️ 完成 #${nums[i]} ${entries[i].text}`, `完成 ${nums[i]}`));
   return textMsg(head, [
     quickPostback("↩️ 撤銷", { a: "undo", ids }, "撤銷"),
     ...doneQuick,
@@ -737,10 +740,10 @@ async function noteAdd(cmd, ctx) {
 async function noteDone(cmd, ctx) {
   const db = ctx.env.DB;
   const marks = cmd.ids.map(() => "?").join(",");
-  const { results } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...cmd.ids).all();
+  const { results } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND num IN (${marks})`).bind(ctx.chatId, ...cmd.ids).all();
   if (!results.length) return `找不到 ${cmd.ids.map((i) => `#${i}`).join("、")}，輸入「記事」查看編號`;
   await deleteImages(ctx.env, results);
-  await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...cmd.ids).run();
+  await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND num IN (${marks})`).bind(ctx.chatId, ...cmd.ids).run();
   await logHistory(ctx, noteHist("done", results));
   return notesReply(ctx, `✔️ 完成：${results.map((n) => n.text).join("、")}`);
 }
@@ -749,18 +752,19 @@ async function noteDone(cmd, ctx) {
 async function deleteByIds(ids, ctx) {
   const db = ctx.env.DB;
   const marks = ids.map(() => "?").join(",");
-  const { results: notes } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...ids).all();
-  const { results: tracks } = await db.prepare(`SELECT * FROM trackings WHERE chat_id = ? AND id IN (${marks})`).bind(ctx.chatId, ...ids).all();
-  const noteIds = new Set(notes.map((n) => n.id));
-  const trackIds = new Set(tracks.map((t) => t.id));
+  const { results: notes } = await db.prepare(`SELECT * FROM notes WHERE chat_id = ? AND num IN (${marks})`).bind(ctx.chatId, ...ids).all();
+  const { results: tracks } = await db.prepare(`SELECT * FROM trackings WHERE chat_id = ? AND num IN (${marks})`).bind(ctx.chatId, ...ids).all();
+  // ids 是使用者打的編號（這個聊天室的 num）；記事、追蹤各自編號
+  const noteNums = new Set(notes.map((n) => n.num));
+  const trackNums = new Set(tracks.map((t) => t.num));
 
   if (!notes.length && !tracks.length) return `找不到 ${ids.map((i) => `#${i}`).join("、")}，輸入「記事」或「列表」查看編號`;
 
   // 同一個編號同時是記事和追蹤：問清楚
-  const both = ids.filter((i) => noteIds.has(i) && trackIds.has(i));
+  const both = ids.filter((i) => noteNums.has(i) && trackNums.has(i));
   if (both.length) {
     const i = both[0];
-    const n = notes.find((x) => x.id === i), t = tracks.find((x) => x.id === i);
+    const n = notes.find((x) => x.num === i), t = tracks.find((x) => x.num === i);
     return textMsg(`#${i} 同時有記事和追蹤，要刪哪一個？\n📝 記事：${n.text}\n🩺 追蹤：${title(t)} ${t.my_number} 號`, [
       quickText(`📝 刪記事 ${n.text}`, `完成 ${i}`),
       quickText(`🩺 取消追蹤 #${i}`, `取消 ${i}`),
@@ -771,17 +775,17 @@ async function deleteByIds(ids, ctx) {
   if (notes.length) {
     await deleteImages(ctx.env, notes);
     const nm = notes.map(() => "?").join(",");
-    await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND id IN (${nm})`).bind(ctx.chatId, ...noteIds).run();
+    await db.prepare(`DELETE FROM notes WHERE chat_id = ? AND id IN (${nm})`).bind(ctx.chatId, ...notes.map((n) => n.id)).run();
     await logHistory(ctx, noteHist("delete", notes));
-    lines.push(`🗑 已刪除記事：${notes.map((n) => `#${n.id} ${n.text}`).join("、")}`);
+    lines.push(`🗑 已刪除記事：${notes.map((n) => `#${n.num} ${n.text}`).join("、")}`);
   }
   if (tracks.length) {
     const tm = tracks.map(() => "?").join(",");
-    await db.prepare(`DELETE FROM trackings WHERE chat_id = ? AND id IN (${tm})`).bind(ctx.chatId, ...trackIds).run();
+    await db.prepare(`DELETE FROM trackings WHERE chat_id = ? AND id IN (${tm})`).bind(ctx.chatId, ...tracks.map((t) => t.id)).run();
     await logHistory(ctx, tracks.map((t) => ({ kind: "track", action: "cancel", ref_id: t.id, text: `${title(t)} ${t.my_number} 號` })));
     lines.push(...tracks.map((t) => `🗑 已取消追蹤：${title(t)}，${t.my_number} 號`));
   }
-  const missing = ids.filter((i) => !noteIds.has(i) && !trackIds.has(i));
+  const missing = ids.filter((i) => !noteNums.has(i) && !trackNums.has(i));
   if (missing.length) lines.push(`（找不到 ${missing.map((i) => `#${i}`).join("、")}）`);
   if (!notes.length) return lines.join("\n");
   return notesReply(ctx, lines.join("\n"));
@@ -789,7 +793,7 @@ async function deleteByIds(ids, ctx) {
 
 async function noteEdit(cmd, ctx) {
   const db = ctx.env.DB;
-  const note = await db.prepare("SELECT * FROM notes WHERE id = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
+  const note = await db.prepare("SELECT * FROM notes WHERE num = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
   if (!note) return `找不到記事 #${cmd.id}，輸入「記事」查看編號`;
   const category = cmd.category ?? note.category;
   const text = cmd.text ?? note.text;
@@ -798,8 +802,8 @@ async function noteEdit(cmd, ctx) {
   await logHistory(ctx, [{ kind: "note", action: "edit", ref_id: note.id, text: `${noteLabel(note)} → ${noteLabel({ category, text })}` }]);
   const from = catOf(note.category), to = catOf(category);
   const head = category === note.category
-    ? `✏️ 已修改 #${note.id}：${note.text} → ${text}`
-    : `✏️ 已修改 #${note.id}：${from.icon} ${from.name}「${note.text}」→ ${to.icon} ${to.name}「${text}」`;
+    ? `✏️ 已修改 #${note.num}：${note.text} → ${text}`
+    : `✏️ 已修改 #${note.num}：${from.icon} ${from.name}「${note.text}」→ ${to.icon} ${to.name}「${text}」`;
   return notesReply(ctx, head, [], category);
 }
 
@@ -836,7 +840,7 @@ async function noteBulkAsk({ category, sub }, ctx) {
 
   const question = `要把 ${name} 的 ${rows.length} 項都標為完成嗎？`;
   const list = NOTE_CATEGORIES.flatMap((c) => {
-    const items = rows.filter((n) => n.category === c.key).map((n) => `#${n.id} ${n.text}`);
+    const items = rows.filter((n) => n.category === c.key).map((n) => `#${n.num} ${n.text}`);
     return items.length ? [...(cat ? [] : [`${c.icon} ${c.name}`]), ...items] : [];
   });
   const button = (label, ok, style) => ({
@@ -1017,16 +1021,16 @@ async function aiChat(cmd, ctx) {
 
   // 給 AI 的背景資料
   const [{ results: notes }, { results: rems }, { results: tracks }, { results: hist }] = await Promise.all([
-    db.prepare("SELECT id, category, text FROM notes WHERE chat_id = ? ORDER BY id").bind(ctx.chatId).all(),
-    db.prepare("SELECT id, text, due_at, note_ids FROM reminders WHERE chat_id = ? ORDER BY due_at LIMIT 20").bind(ctx.chatId).all(),
+    db.prepare("SELECT id, num, category, text FROM notes WHERE chat_id = ? ORDER BY id").bind(ctx.chatId).all(),
+    db.prepare("SELECT id, num, text, due_at, note_ids FROM reminders WHERE chat_id = ? ORDER BY due_at LIMIT 20").bind(ctx.chatId).all(),
     db.prepare("SELECT * FROM trackings WHERE chat_id = ? ORDER BY id").bind(ctx.chatId).all(),
     db.prepare("SELECT role, content FROM ai_history WHERE chat_id = ? AND created_at > ? ORDER BY id DESC LIMIT ?")
       .bind(ctx.chatId, ctx.now - AI_HISTORY_TTL, AI_HISTORY_TURNS).all(),
   ]);
   const system = buildSystemPrompt({
     nowText: formatWhen(ctx.now, ctx.now).replace(/^今天 /, "") + `（${new Date(ctx.now + 8 * 3600_000).getUTCFullYear()} 年）`,
-    notes: notes.map((n) => `#${n.id} ${catOf(n.category).name}：${n.text}`).join("；"),
-    reminders: rems.map((r) => `#${r.id} ${formatWhen(r.due_at, ctx.now)} ${r.text}`).join("；"),
+    notes: notes.map((n) => `#${n.num} ${catOf(n.category).name}：${n.text}`).join("；"),
+    reminders: rems.map((r) => `#${r.num} ${formatWhen(r.due_at, ctx.now)} ${r.text}`).join("；"),
     trackings: tracks.map((t) => `${title(t)} ${t.my_number} 號，目前 ${t.last_number ?? "未開始"}`).join("；"),
     history: await recentHistoryText(ctx),
     direct: ctx.isDirect,
@@ -1051,17 +1055,16 @@ async function aiChat(cmd, ctx) {
       if (a?.type === "note" && a.text) {
         const category = NOTE_CATEGORIES.some((c) => c.key === a.category) ? a.category : "other";
         const text = String(a.text).slice(0, 30);
-        const r = await db.prepare("INSERT INTO notes (chat_id, category, text, created_at) VALUES (?, ?, ?, ?)")
-          .bind(ctx.chatId, category, text, ctx.now).run();
-        const id = r.meta.last_row_id;
+        const { id, num } = await insertNumbered(db, "notes", ctx.chatId, { category, text, created_at: ctx.now });
         noteIds.push(id);
         await logHistory(ctx, noteHist("add", [{ id, category, text }]));
-        let line = `📝 ${catOf(category).icon} ${catOf(category).name}：${text}（#${id}）`;
+        let line = `📝 ${catOf(category).icon} ${catOf(category).name}：${text}（#${num}）`;
         const at = parseTaipeiTime(a.at);
         if (at && !ctx.canPush) pushRefused = true;
         else if (at && at > ctx.now + 30_000) {
-          await db.prepare("INSERT INTO reminders (chat_id, text, due_at, note_ids, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(ctx.chatId, `${catOf(category).icon} ${catOf(category).name}：${text}`, at, String(id), ctx.userId, ctx.now).run();
+          await insertNumbered(db, "reminders", ctx.chatId, {
+            text: `${catOf(category).icon} ${catOf(category).name}：${text}`, due_at: at, note_ids: String(id), created_by: ctx.userId, created_at: ctx.now,
+          });
           line += ` ⏰ ${formatWhen(at, ctx.now)}`;
         }
         done.push(line);
@@ -1073,10 +1076,9 @@ async function aiChat(cmd, ctx) {
         const at = parseTaipeiTime(a.at);
         if (!at || at <= ctx.now + 30_000) continue;
         const text = String(a.text).slice(0, 60);
-        const r = await db.prepare("INSERT INTO reminders (chat_id, text, due_at, note_ids, created_by, created_at) VALUES (?, ?, ?, NULL, ?, ?)")
-          .bind(ctx.chatId, text, at, ctx.userId, ctx.now).run();
-        done.push(`⏰ ${formatWhen(at, ctx.now)}：${text}（提醒 #${r.meta.last_row_id}）`);
-        quick.push(quickText(`取消提醒 #${r.meta.last_row_id}`, `取消提醒 ${r.meta.last_row_id}`));
+        const r = await insertNumbered(db, "reminders", ctx.chatId, { text, due_at: at, note_ids: null, created_by: ctx.userId, created_at: ctx.now });
+        done.push(`⏰ ${formatWhen(at, ctx.now)}：${text}（提醒 #${r.num}）`);
+        quick.push(quickText(`取消提醒 #${r.num}`, `取消提醒 ${r.num}`));
       }
     } catch (e) {
       console.error("AI action:", e);
@@ -1112,11 +1114,9 @@ async function remind(cmd, ctx) {
   if (cmd.at > ctx.now + MAX_REMIND_AHEAD) return "❌ 最多只能設一年內的提醒";
   const n = (await db.prepare("SELECT COUNT(*) AS n FROM reminders WHERE chat_id = ?").bind(ctx.chatId).first()).n;
   if (n >= MAX_REMINDERS_PER_CHAT) return `❌ 提醒最多 ${MAX_REMINDERS_PER_CHAT} 筆，請先取消一些`;
-  const r = await db.prepare("INSERT INTO reminders (chat_id, text, due_at, note_ids, created_by, created_at) VALUES (?, ?, ?, NULL, ?, ?)")
-    .bind(ctx.chatId, cmd.text, cmd.at, ctx.userId, ctx.now).run();
-  const id = r.meta.last_row_id;
+  const { num } = await insertNumbered(db, "reminders", ctx.chatId, { text: cmd.text, due_at: cmd.at, note_ids: null, created_by: ctx.userId, created_at: ctx.now });
   return textMsg(`⏰ 好的，${formatWhen(cmd.at, ctx.now)} 提醒：${cmd.text}`, [
-    quickText("↩️ 取消這個提醒", `取消提醒 ${id}`),
+    quickText("↩️ 取消這個提醒", `取消提醒 ${num}`),
     quickText("⏰ 提醒列表", "提醒列表"),
   ]);
 }
@@ -1128,17 +1128,17 @@ async function remindList(ctx) {
   const lines = [`⏰ 提醒（${results.length}）`, ""];
   for (const r of results) {
     if (r.note_ids) r.text = (await noteSummary(ctx.env, r.chat_id, r.note_ids)) ?? "（記事都完成了，不會提醒）";
-    lines.push(`#${r.id} ${formatWhen(r.due_at, ctx.now)}　${r.note_ids ? "📝 " : ""}${r.text}`);
+    lines.push(`#${r.num} ${formatWhen(r.due_at, ctx.now)}　${r.note_ids ? "📝 " : ""}${r.text}`);
   }
   lines.push("", "取消：取消提醒 編號");
-  return textMsg(lines.join("\n"), results.slice(0, 13).map((r) => quickText(`取消 #${r.id} ${r.text}`, `取消提醒 ${r.id}`)));
+  return textMsg(lines.join("\n"), results.slice(0, 13).map((r) => quickText(`取消 #${r.num} ${r.text}`, `取消提醒 ${r.num}`)));
 }
 
 async function remindCancel(id, ctx) {
   const db = ctx.env.DB;
-  const r = await db.prepare("SELECT * FROM reminders WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
+  const r = await db.prepare("SELECT * FROM reminders WHERE num = ? AND chat_id = ?").bind(id, ctx.chatId).first();
   if (!r) return `找不到提醒 #${id}，輸入「提醒列表」查看編號`;
-  await db.prepare("DELETE FROM reminders WHERE id = ?").bind(id).run();
+  await db.prepare("DELETE FROM reminders WHERE id = ?").bind(r.id).run();
   return `🗑 已取消提醒：${formatWhen(r.due_at, ctx.now)} ${r.text}${r.note_ids ? "\n（記事還在，要刪記事請用「完成」）" : ""}`;
 }
 
@@ -1180,12 +1180,14 @@ async function dueReminders(env, now) {
 const PHOTO_TTL = 5 * 60_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-async function photoAsk(id, ctx) {
-  const note = await ctx.env.DB.prepare("SELECT * FROM notes WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
-  if (!note) return `找不到記事 #${id}，輸入「記事」查看編號`;
+/** ref：{ num }＝使用者打的編號；{ id }＝按鈕帶的內部 id */
+async function photoAsk(ref, ctx) {
+  const [w, v] = refWhere(ref);
+  const note = await ctx.env.DB.prepare(`SELECT * FROM notes WHERE ${w} AND chat_id = ?`).bind(v, ctx.chatId).first();
+  if (!note) return `找不到記事 #${ref.num ?? "?"}，輸入「記事」查看編號`;
   if (!ctx.env.IMAGES) return "❌ 附圖功能尚未設定（wrangler.toml 缺少 IMAGES 的 KV 設定）";
   await ctx.env.DB.prepare("INSERT OR REPLACE INTO pending_photo (chat_id, user_id, note_id, expires_at) VALUES (?, ?, ?, ?)")
-    .bind(ctx.chatId, ctx.userId, id, ctx.now + PHOTO_TTL).run();
+    .bind(ctx.chatId, ctx.userId, note.id, ctx.now + PHOTO_TTL).run();
   await ctx.env.DB.prepare("DELETE FROM pending_day_photo WHERE chat_id = ? AND user_id = ?").bind(ctx.chatId, ctx.userId).run();   // 不要同時等兩種照片
   return textMsg(`📷 請在 5 分鐘內傳一張照片給「${note.text}」`, [quickCamera(), quickCameraRoll()]);
 }
@@ -1219,15 +1221,16 @@ async function onImage(cmd, ctx) {
   await ctx.env.IMAGES.put(`img:${key}_p`, prev.body, { metadata: { type: prev.type } });
   if (note.image_key) await deleteImages(ctx.env, [note]);
   await db.prepare("UPDATE notes SET image_key = ? WHERE id = ?").bind(key, note.id).run();
-  return textMsg(`📷 已附圖：#${note.id} ${note.text}`, [quickText("🖼 看圖", `看圖 ${note.id}`), quickText("📝 看記事", "記事")]);
+  return textMsg(`📷 已附圖：#${note.num} ${note.text}`, [quickText("🖼 看圖", `看圖 ${note.num}`), quickText("📝 看記事", "記事")]);
 }
 
-async function photoShow(id, ctx) {
-  const note = await ctx.env.DB.prepare("SELECT * FROM notes WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
-  if (!note) return `找不到記事 #${id}`;
-  if (!note.image_key) return textMsg(`#${id} ${note.text} 還沒有附圖`, [quickPostback("📷 附圖", { a: "photo", id }, `附圖給「${note.text}」`)]);
+async function photoShow(ref, ctx) {
+  const [w, v] = refWhere(ref);
+  const note = await ctx.env.DB.prepare(`SELECT * FROM notes WHERE ${w} AND chat_id = ?`).bind(v, ctx.chatId).first();
+  if (!note) return `找不到記事 #${ref.num}`;
+  if (!note.image_key) return textMsg(`#${note.num} ${note.text} 還沒有附圖`, [quickPostback("📷 附圖", { a: "photo", id: note.id }, `附圖給「${note.text}」`)]);
   return [
-    `🖼 #${note.id} ${note.text}`,
+    `🖼 #${note.num} ${note.text}`,
     imageMsg(`${ctx.origin}/img/${note.image_key}`, `${ctx.origin}/img/${note.image_key}_p`),
   ];
 }
@@ -1248,9 +1251,9 @@ async function serveImage(env, key) {
 }
 
 async function setLabel(cmd, ctx) {
-  const row = await ctx.env.DB.prepare("SELECT * FROM trackings WHERE id = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
+  const row = await ctx.env.DB.prepare("SELECT * FROM trackings WHERE num = ? AND chat_id = ?").bind(cmd.id, ctx.chatId).first();
   if (!row) return `找不到追蹤 #${cmd.id}，輸入「列表」查看編號`;
-  await ctx.env.DB.prepare("UPDATE trackings SET label = ? WHERE id = ?").bind(cmd.text, cmd.id).run();
+  await ctx.env.DB.prepare("UPDATE trackings SET label = ? WHERE id = ?").bind(cmd.text, row.id).run();
   const updated = { ...row, label: cmd.text };
   return cmd.text ? `📝 已加上備註：${title(updated)}\n之後的通知都會顯示這段備註` : `已清除 #${cmd.id} 的備註`;
 }
@@ -1347,7 +1350,7 @@ async function checkOne(row, cfg, ctx) {
       text: `${title(row)} ${row.my_number} 號（超過 ${cfg.maxHours} 小時自動移除）` }], { system: true });
     return [row.service_id
       ? `⏹ ${title(row)}｜已追蹤超過 ${cfg.maxHours} 小時，自動移除（最後燈號 ${row.last_number ?? "未知"}，你是 ${row.my_number} 號）`
-      : `⏹ #${row.id}｜舊版追蹤資料，已移除，請重新追蹤`];
+      : `⏹ #${row.num ?? row.id}｜舊版追蹤資料，已移除，請重新追蹤`];
   }
 
   let result;
