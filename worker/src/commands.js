@@ -119,6 +119,7 @@ export function parseCommand(raw, now = Date.now()) {
 
   if (["說明", "help", "指令", "用法"].includes(key) && tokens.length === 0) return { cmd: "help" };
   if (["選單", "menu", "功能", "主選單", "目錄"].includes(key) && tokens.length === 0) return { cmd: "menu" };
+  if (["小程式", "小程序", "app", "liff"].includes(key) && tokens.length === 0) return { cmd: "app" };
 
   // 整類完成要放在「記事 …」查詢前面（「記事全部完成了」）
   const bulk = parseBulkDone(text);
@@ -529,6 +530,7 @@ export const AI_HELP = "🤖 辦事小弟：開頭叫「小弟」「辦事小弟
 export const HELP = [
   "📋 看診燈號提醒（臺大醫院）",
   "輸入「選單」可以用按鈕操作",
+  "輸入「小程式」在 LINE 裡打開記事、記帳畫面",
   "",
   "▶ 追蹤 25 王小明",
   "  用醫師名找今天的門診，開始追蹤 25 號",

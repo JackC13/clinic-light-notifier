@@ -47,4 +47,6 @@ INVITED_PHOTO_DAILY_LIMIT = "10"
 #   LINE_CHANNEL_ACCESS_TOKEN
 #   LINE_CHANNEL_SECRET
 #   ALLOWED_CHAT_IDS   允許下指令的聊天室（群組 C… / 個人 U…），逗號分隔；沒設定時機器人只會回報聊天室 ID
+#   LIFF_ID / LINE_LOGIN_CHANNEL_ID   LINE 小程式（LIFF），做法見 README「📱 LINE 小程式」；沒設定時小程式顯示「還沒設定」
+#   APP_SIGNING_KEY    小程式連結的簽章金鑰（選用，沒設就用 LINE_CHANNEL_SECRET）
 #   INVITE_CODE        邀請碼（選用）；沒設定就不能用邀請碼加入
