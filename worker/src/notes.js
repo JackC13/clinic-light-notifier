@@ -12,8 +12,8 @@ export async function deleteImages(env, rows) {
     [env.IMAGES.delete(`img:${r.image_key}`), env.IMAGES.delete(`img:${r.image_key}_p`)]));
 }
 
-// ── 小程式「完成 → 復原」：整筆記事（含附圖、提醒）暫存 10 分鐘，過期才刪圖 ──
-export const NOTE_UNDO_MS = 10 * 60_000;
+// ── 小程式「完成 → 放回」：整筆記事（含附圖、提醒）暫存 24 小時，過期才刪圖 ──
+export const NOTE_UNDO_MS = 24 * 60 * 60_000;
 export const noteUndoKey = (chatId, id) => `note-undo:${chatId}:${id}`;
 
 /** 排程：清掉過期的復原資料和圖片（一次最多 10 筆，免得超過 subrequest 上限） */

@@ -141,7 +141,7 @@ async function addNote(ctx, body) {
 
 /**
  * 完成＝跟聊天室的「完成 3」一樣把記事刪掉、歷史記「完成」；
- * 但整筆（含提醒）先存 10 分鐘讓「復原」用，附圖等過期後才由排程刪掉
+ * 但整筆（含提醒）先存 24 小時讓「放回」用，附圖等過期後才由排程刪掉
  */
 async function doneNote(ctx, id) {
   const db = ctx.env.DB;
@@ -169,22 +169,63 @@ async function reinsert(db, table, row) {
   }
 }
 
-/** 復原剛完成的記事：記事、附圖、提醒一起回來 */
+/** 歷史紀錄的「🛒 買：牛奶」拆回分類和內容 */
+export function parseNoteLabel(label) {
+  const c = NOTE_CATEGORIES.find((x) => label.startsWith(noteLabel({ category: x.key, text: "" })));
+  return c ? { category: c.key, text: label.slice(noteLabel({ category: c.key, text: "" }).length) } : { category: "other", text: label };
+}
+
+/**
+ * 24 小時內完成、還沒放回的記事（含聊天室裡完成的），新到舊。
+ * 以每筆記事最後一個動作為準：完成後又被放回、撤銷、刪除的不列。
+ */
+async function completedNotes(ctx) {
+  const { results } = await ctx.env.DB.prepare(
+    `SELECT h.ref_id, h.action, h.text, h.user_name, h.created_at,
+        EXISTS (SELECT 1 FROM notes n WHERE n.id = h.ref_id) AS alive
+       FROM history h WHERE h.chat_id = ? AND h.kind = 'note' AND h.action IN ('done', 'delete', 'clear', 'undo')
+        AND h.ref_id IS NOT NULL AND h.created_at > ?
+      ORDER BY h.created_at DESC, h.id DESC LIMIT 300`,
+  ).bind(ctx.chatId, ctx.now - NOTE_UNDO_MS).all();
+  const seen = new Set();
+  return results.filter((r) => !seen.has(r.ref_id) && seen.add(r.ref_id) && r.action === "done" && !r.alive)
+    .map((r) => ({ id: r.ref_id, ...parseNoteLabel(r.text), who: r.user_name ?? "", at: r.created_at }));
+}
+
+const recentNotes = async (ctx) => ({ notes: (await completedNotes(ctx)).slice(0, 30) });
+
+/**
+ * 放回完成的記事。小程式裡完成的有整筆暫存：記事、附圖、提醒一起回來；
+ * 聊天室裡完成的只有歷史紀錄：內容和分類回來（沿用原本的 id，還沒到期的提醒會接回去），附圖已經刪了。
+ */
 async function restoreNote(ctx, body) {
   const db = ctx.env.DB;
-  const key = noteUndoKey(ctx.chatId, Number(body.id));
+  const id = Number(body.id);
+  const key = noteUndoKey(ctx.chatId, id);
   const saved = await db.prepare("SELECT value, updated_at FROM kv WHERE key = ?").bind(key).first();
-  if (!saved || ctx.now - saved.updated_at > NOTE_UNDO_MS) bad("太久了，沒辦法復原");
-  // 先刪再寫回：連按兩次只有一次有效
-  if (!(await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run()).meta.changes) bad("已經復原了");
-  const { note, reminders } = JSON.parse(saved.value);
-  await reinsert(db, "notes", note);
-  for (const r of reminders) {
-    if (!(await db.prepare("SELECT 1 FROM reminders WHERE id = ?").bind(r.id).first())) await reinsert(db, "reminders", r);
+  const snapshot = saved && ctx.now - saved.updated_at <= NOTE_UNDO_MS ? JSON.parse(saved.value) : null;
+  const done = snapshot ? null : (await completedNotes(ctx)).find((n) => n.id === id);
+  if (!snapshot && !done) bad((await findNote(ctx, id)) ? "已經放回了" : "超過 24 小時，沒辦法放回");
+  const count = (await db.prepare("SELECT COUNT(*) AS n FROM notes WHERE chat_id = ?").bind(ctx.chatId).first()).n;
+  if (count >= MAX_NOTES_PER_CHAT) bad(`記事最多 ${MAX_NOTES_PER_CHAT} 筆，請先完成一些`);
+
+  let reminders = [];
+  if (snapshot) {
+    // 先刪再寫回：連按兩次只有一次有效
+    if (!(await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run()).meta.changes) bad("已經放回了");
+    reminders = snapshot.reminders;
+    await reinsert(db, "notes", snapshot.note);
+    for (const r of reminders) {
+      if (!(await db.prepare("SELECT 1 FROM reminders WHERE id = ?").bind(r.id).first())) await reinsert(db, "reminders", r);
+    }
+  } else {
+    await insertNumbered(db, "notes", ctx.chatId, { id, category: done.category, text: done.text, created_at: ctx.now });
   }
-  await logHistory(ctx, noteHist("undo", [note]));
-  const row = await findNote(ctx, note.id);
-  return { note: noteView(ctx, row, reminders.length ? Math.min(...reminders.map((r) => r.due_at)) : null) };
+  const row = await findNote(ctx, id);
+  await logHistory(ctx, noteHist("undo", [row]));
+  const due = await db.prepare("SELECT MIN(due_at) AS d FROM reminders WHERE chat_id = ? AND (',' || note_ids || ',') LIKE ?")
+    .bind(ctx.chatId, `%,${id},%`).first();
+  return { note: noteView(ctx, row, due?.d ?? null) };
 }
 
 async function editNote(ctx, id, body) {
@@ -488,6 +529,7 @@ export async function handleAppApi(request, env, exec) {
     if (method === "GET" && path === "me") return json(await me(ctx));
     if (method === "GET" && path === "notes") return json(await listNotes(ctx));
     const gone = () => fail(404, "not_found", "這筆已經不在了");
+    if (method === "GET" && path === "notes/recent") return json(await recentNotes(ctx));
     if (method === "POST" && path === "notes") return json(await addNote(ctx, await readBody(request)), 201);
     if (method === "POST" && path === "notes/restore") return json(await restoreNote(ctx, await readBody(request)), 201);
     if ((m = path.match(/^notes\/(\d+)\/done$/)) && method === "POST") {
