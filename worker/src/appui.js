@@ -9,7 +9,24 @@ const LIFF_SDK = "https://static.line-scdn.net/liff/edge/2/sdk.js";
 export function appHtml(env) {
   const liffId = String(env.LIFF_ID ?? "").replace(/[^\w-]/g, "");
   const ready = Boolean(liffId && env.LINE_LOGIN_CHANNEL_ID);
-  return PAGE.replace("__LOGIC__", () => LOGIC).replace("__LIFF_ID__", ready ? liffId : "").replace("__SDK__", LIFF_SDK);
+  return PAGE.replace("__LOGIC__", () => LOGIC).replace("__LIFF_ID__", ready ? liffId : "").replaceAll("__SDK__", LIFF_SDK);
+}
+
+/**
+ * /app 的回應。no-cache＝手機可以存，但每次都要帶 ETag 回來問：沒變回 304，部署後內容變了馬上拿到新頁面。
+ * ETag 是整頁內容的雜湊，不用另外記版本號。
+ */
+export async function appPage(request, env) {
+  const html = appHtml(env);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(html)));
+  const etag = `"${[...hash].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+  const headers = {
+    "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-cache", ETag: etag,
+    "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+  };
+  // Cloudflare 壓縮後可能把 ETag 改成弱驗證 W/"..."
+  const seen = (request.headers.get("if-none-match") ?? "").split(",").map((s) => s.trim().replace(/^W\//, ""));
+  return seen.includes(etag) ? new Response(null, { status: 304, headers }) : new Response(html, { headers });
 }
 
 const PAGE = String.raw`<!doctype html>
@@ -20,6 +37,7 @@ const PAGE = String.raw`<!doctype html>
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <title>辦事小弟</title>
+<link rel="preload" href="__SDK__" as="script">
 <style>
 :root{
   color-scheme:light dark;
@@ -193,6 +211,10 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .remind{display:flex;flex-direction:column;gap:8px}
 .remind input{width:100%;min-height:48px;border:1px solid var(--line);border-radius:10px;background:var(--input);padding:8px 12px}
 .added{font-size:14px;color:var(--accent-fg);min-height:21px;word-break:break-word}
+.stale{pointer-events:none}
+.updating{flex:none;font-style:normal;font-size:12px;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent-fg)}
+.stalebar{position:fixed;left:12px;right:12px;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:10px 14px}
+.stalebar p{margin:0 0 8px}
 </style>
 </head>
 <body>
@@ -271,6 +293,7 @@ __LOGIC__
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (res.ok) return data;
+        if (res.status === 403) dropCache();
         var e = new Error(data.message || "發生錯誤，請稍後再試");
         e.code = data.error || "error"; e.status = res.status;
         throw e;
@@ -280,10 +303,67 @@ __LOGIC__
   function fatal(e) {
     if (e.code === "no_login" && relogin()) return;
     var x = ERR[e.code];
+    // 畫面上是上次的清單、只是這次沒更新成功：清單留著（仍然不能操作），下面加一條重試
+    var temporary = !x || e.code === "member_check_failed" || e.code === "rate_limited";
+    if (stale && temporary && e.code !== "no_login") return staleFailed(e);
+    // 換成說明畫面時，上次的清單不能再被重畫出來
+    if (stale || denied) { cfg = null; S.notes = null; S.expenses = null; }
+    setStale(false);
     if (x) return screen(x[0], x[1], [x[2]]);
     bootFailed = !cfg && e.code === "offline";       // 只有網路問題才自動重試
     screen("⚠️", e.code === "offline" || navigator.onLine === false ? "連不上網路" : "出了點問題", [msgOf(e)],
       h("button", { class: "btn wide", onclick: boot, text: "再試一次" }));
+  }
+  // ── 上次的清單：每個聊天室各存一份在手機上，開啟時先顯示（標「更新中」、不能操作） ──
+  var stale = false, denied = false;
+  var CACHE_MAX_AGE = 14 * 86400000;
+  function cacheKey() { var c = chatId(); return c ? "cache:" + c : null; }
+  function readCache() {
+    try {
+      var c = JSON.parse(localStorage.getItem(cacheKey()));
+      return c && c.me && Date.now() - c.at < CACHE_MAX_AGE ? c : null;
+    } catch (e) { return null; }
+  }
+  // 每次重畫都存：畫面上看到什麼，下次開啟就先看到什麼
+  function remember() {
+    if (!cfg || stale || denied || !cacheKey()) return;
+    try {
+      var old = readCache() || {};
+      localStorage.setItem(cacheKey(), JSON.stringify({ at: Date.now(), me: cfg, notes: S.notes || old.notes, expenses: S.expenses || old.expenses }));
+    } catch (e) {}
+  }
+  // 沒有權限了（退出群組、授權被移除）：手機上存的也清掉
+  function dropCache() {
+    denied = true;
+    try { localStorage.removeItem(cacheKey()); } catch (e) {}
+  }
+  function setStale(on) {
+    stale = on;
+    root.inert = on;
+    root.classList.toggle("stale", on);
+    var bar = document.getElementById("stalebar");
+    if (bar) bar.remove();
+  }
+  function showCached() {
+    var c = readCache();
+    if (!c || !(view === "notes" ? c.notes : view === "expense" && c.expenses)) return false;
+    var waitingDelete = {};
+    saved().forEach(function (x) { waitingDelete[x.key] = true; });     // 上次已經按完成／刪除、還沒送出的不要再顯示
+    cfg = c.me;
+    S.notes = c.notes ? c.notes.filter(function (n) { return !waitingDelete["note:" + n.id]; }) : null;
+    S.expenses = c.expenses || null;
+    if (S.expenses) S.expenses.expenses = S.expenses.expenses.filter(function (x) { return !waitingDelete["expense:" + x.id]; });
+    setStale(true);
+    render();
+    return true;
+  }
+  function staleFailed(e) {
+    bootFailed = e.code === "offline";
+    var old = document.getElementById("stalebar");
+    if (old) old.remove();
+    document.body.appendChild(h("div", { class: "stalebar", id: "stalebar", role: "alert" },
+      h("p", { text: "還沒更新成功，這是上次的內容。" + msgOf(e) }),
+      h("button", { class: "btn wide", onclick: boot, text: "再試一次" })));
   }
   // ID token 約一小時過期：重新登入拿新的（用旗標避免無限迴圈）
   function relogin() {
@@ -338,9 +418,11 @@ __LOGIC__
     photo: { done: "已刪除：", send: function (id, ka) { return api("DELETE", "photos/" + id, null, ka); } }
   };
   // 頁面可能還沒送出就被系統關掉：待送的也記在手機上，下次開啟補送
-  function storeKey() {
-    try { return "pending:" + JSON.parse(atob(chatToken.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))).c; } catch (e) { return "pending:"; }
+  // 聊天室 token 裡的聊天室 ID（只用來分開手機上的暫存，權限仍由伺服器檢查）
+  function chatId() {
+    try { return JSON.parse(atob(chatToken.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))).c || ""; } catch (e) { return ""; }
   }
+  function storeKey() { return "pending:" + chatId(); }
   function saved() { try { return JSON.parse(localStorage.getItem(storeKey())) || []; } catch (e) { return []; } }
   function save(list) { try { localStorage.setItem(storeKey(), JSON.stringify(list)); } catch (e) {} }
   function forget(key) { save(saved().filter(function (x) { return x.key !== key; })); }
@@ -400,7 +482,7 @@ __LOGIC__
     return S.sheet || S.editing !== null || S.edit || S.upload || document.getElementById("lb") || (a && a.tagName === "INPUT");
   }
   function refresh() { if (cfg && !editing()) keepScroll(render); }
-  function leave() { leaving = true; pend.flush(); }
+  function leave() { leaving = true; remember(); pend.flush(); }
   // 上次沒送出去的（超過一天的就算了）
   function replay() {
     return Promise.all(saved().map(function (item) {
@@ -419,9 +501,11 @@ __LOGIC__
     }
     mount(h("div", { class: view },
       h("header", { class: "head" }, h("h1", { text: title }), h("small", { text: cfg.chatName }),
+        stale ? h("em", { class: "updating", role: "status", text: "更新中" }) : null,
         h("button", { class: "reload", "aria-label": "重新整理", onclick: reload, text: "↻" })),
       content, extra || null, nav));
     document.body.className = (view === "expense" ? "expense" : "") + (document.body.classList.contains("kb") ? " kb" : "");
+    remember();
   }
   function failBox(message) {
     return h("div", { class: "fail", role: "alert" }, h("p", { text: message }),
@@ -441,13 +525,20 @@ __LOGIC__
 
   // 月份切換很快時，舊的回應不要蓋掉新的
   var fetchSeq = 0;
+  function setData(v, d) {
+    if (v === "notes") S.notes = d.notes;
+    else if (v === "expense") S.expenses = d;
+    else if (v === "report") { S.report = d; S.rm = d.month; }
+    else { S.photos = d; S.pm = d.month; }
+    prune();
+  }
   function fetchView() {
     var my = ++fetchSeq, v = view;
-    if (v === "notes") return api("GET", "notes").then(function (d) { S.notes = d.notes; prune(); });
+    if (v === "notes") return api("GET", "notes").then(function (d) { setData(v, d); });
     var hide = pend.all().filter(function (x) { return x.type === "expense"; }).map(function (x) { return x.id; }).join(",");    // 等著刪的不算進總額
-    if (v === "expense") return api("GET", "expenses?hide=" + hide).then(function (d) { if (my === fetchSeq) { S.expenses = d; prune(); } });
-    if (v === "report") return api("GET", "report?hide=" + hide + (S.rm ? "&month=" + S.rm : "")).then(function (d) { if (my === fetchSeq) { S.report = d; S.rm = d.month; prune(); } });
-    return api("GET", "photos?hide=" + hide + (S.pm ? "&month=" + S.pm : "")).then(function (d) { if (my === fetchSeq) { S.photos = d; S.pm = d.month; prune(); } });
+    if (v === "expense") return api("GET", "expenses?hide=" + hide).then(function (d) { if (my === fetchSeq) setData(v, d); });
+    if (v === "report") return api("GET", "report?hide=" + hide + (S.rm ? "&month=" + S.rm : "")).then(function (d) { if (my === fetchSeq) setData(v, d); });
+    return api("GET", "photos?hide=" + hide + (S.pm ? "&month=" + S.pm : "")).then(function (d) { if (my === fetchSeq) setData(v, d); });
   }
   function load(manual) {
     var v = view;
@@ -465,7 +556,7 @@ __LOGIC__
   function retry() {
     if (document.hidden) return;
     if (bootFailed) { bootFailed = false; return boot(); }
-    if (cfg && S.failed && S.failed.offline && !editing()) load();
+    if (cfg && !stale && S.failed && S.failed.offline && !editing()) load();
   }
   window.addEventListener("online", retry);
   setInterval(retry, 15000);
@@ -1140,22 +1231,38 @@ __LOGIC__
     });
   }
 
+  var booting = false;
   function boot() {
     if (!LIFF_ID) return screen("🛠", "小程式還沒設定好", ["管理者需要先設定 LIFF（LIFF_ID、LINE_LOGIN_CHANNEL_ID），做法見 README。", "設定好之後，再從聊天室的按鈕開啟。"]);
     if (!chatToken) return screen("💬", "請從聊天室開啟", ["在聊天室輸入「選單」按 📝 開啟記事、💰 記一筆、📊 花費月報、📷 相簿，", "或輸入「小程式」。"]);
-    mount(h("div", { class: "spin", role: "status", "aria-label": "載入中" }));
+    if (booting) return;
+    booting = true;
+    denied = false;
+    if (stale) setStale(true);                       // 重試：拿掉上一次的錯誤條
+    else if (!showCached()) mount(h("div", { class: "spin", role: "status", "aria-label": "載入中" }));
     loadSdk().then(function () { return window.liff.init({ liffId: LIFF_ID }); }).then(function () {
       if (!window.liff.isLoggedIn()) { window.liff.login({ redirectUri: location.href }); return new Promise(function () {}); }
       idToken = window.liff.getIDToken();
       if (!idToken) { if (relogin()) return new Promise(function () {}); throw new Error("無法取得 LINE 登入資訊，請從 LINE 內開啟"); }
       try { sessionStorage.removeItem("relogin"); } catch (e) {}
-      return api("GET", "me");
-    }).then(function (me) { cfg = me; cfg.loadedAt = Date.now(); return replay(); }).then(function () { return load(); }).catch(fatal);
+      // 上次沒送出的刪除要先送完，下面拿到的清單才是對的
+      return replay().then(function () { return api("GET", "boot?view=" + view); });
+    }).then(function (res) {
+      booting = false;
+      var fresh = res.data;
+      if (!fresh && stale) return staleFailed(new Error("清單讀取失敗，請稍後再試"));
+      if (stale) F = { amount: "", currency: null, title: "", category: "", date: "" };    // 表單預設值改用新的日期、幣別
+      setStale(false);
+      cfg = res.me; cfg.loadedAt = Date.now();
+      if (!fresh) { render(); return load(); }
+      setData(view, fresh);
+      render();
+    }).catch(function (e) { booting = false; fatal(e); });
   }
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) return leave();
     leaving = false;
-    if (cfg && !editing()) load();
+    if (cfg && !stale && !editing()) load();
   });
   window.addEventListener("pagehide", leave);
 

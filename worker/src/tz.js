@@ -83,13 +83,17 @@ export function parseZone(input) {
   }
 }
 
-/** 聊天室的時區設定；沒設定、或還沒跑 migration 時是台北 */
-export async function chatTimezone(env, chatId) {
+/** 聊天室設定那一列（沒設定過是 {}）；讀不到回傳 null */
+export async function chatSettings(env, chatId) {
   try {
-    const row = await env.DB.prepare("SELECT * FROM chat_settings WHERE chat_id = ?").bind(chatId).first();
-    return row?.timezone || DEFAULT_TZ;
+    return (await env.DB.prepare("SELECT * FROM chat_settings WHERE chat_id = ?").bind(chatId).first()) ?? {};
   } catch (e) {
     console.error("時區讀取失敗:", e);
-    return DEFAULT_TZ;
+    return null;
   }
+}
+
+/** 聊天室的時區設定；沒設定、或還沒跑 migration 時是台北 */
+export async function chatTimezone(env, chatId) {
+  return (await chatSettings(env, chatId))?.timezone || DEFAULT_TZ;
 }
