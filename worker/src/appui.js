@@ -356,18 +356,25 @@ __LOGIC__
     onDone: function (item) {
       gone[item.key] = true; forget(item.key); prune();
       if (item.type === "note" && S.recentOpen) loadRecent();
-      if (item.type !== "note" && !leaving && !editing()) load();
+      if (item.type !== "note" && !leaving) reread();
     },
     // 離開頁面時送失敗的留在手機上，下次開啟再送；停在畫面上失敗就恢復原狀並告知
-    onFail: function (item, e) { if (leaving) return; forget(item.key); refresh(); oops(e); }
+    onFail: function (item, e) { if (leaving) return; forget(item.key); refresh(); reread(); oops(e); }
   });
   function later(type, id, label) {
     var item = { key: type + ":" + id, type: type, id: id, label: label, at: Date.now() };
     forget(item.key); save(saved().concat([item]));
     pend.add(item);
     refresh();
+    if (type === "expense") reread();
   }
-  function unlater(key) { if (pend.cancel(key)) { forget(key); refresh(); } }
+  function unlater(key) { if (pend.cancel(key)) { forget(key); refresh(); if (key.indexOf("expense:") === 0) reread(); } }
+  // 重抓目前畫面的數字；打字中或開著視窗時只換資料，關掉時重畫就是新的
+  function reread() {
+    var v = view;
+    if (v !== "notes") fetchView().then(function () { if (view !== v) return; S.failed = null; refresh(); })
+      .catch(function (e) { loadFailed(v, e); });
+  }
   function drawPending() {
     toasts();
     var box = document.getElementById("pending-toasts");
@@ -437,19 +444,21 @@ __LOGIC__
   function fetchView() {
     var my = ++fetchSeq, v = view;
     if (v === "notes") return api("GET", "notes").then(function (d) { S.notes = d.notes; prune(); });
-    if (v === "expense") return api("GET", "expenses").then(function (d) { S.expenses = d; prune(); });
-    if (v === "report") return api("GET", "report" + (S.rm ? "?month=" + S.rm : "")).then(function (d) { if (my === fetchSeq) { S.report = d; S.rm = d.month; prune(); } });
-    return api("GET", "photos" + (S.pm ? "?month=" + S.pm : "")).then(function (d) { if (my === fetchSeq) { S.photos = d; S.pm = d.month; prune(); } });
+    var hide = pend.all().filter(function (x) { return x.type === "expense"; }).map(function (x) { return x.id; }).join(",");    // 等著刪的不算進總額
+    if (v === "expense") return api("GET", "expenses?hide=" + hide).then(function (d) { if (my === fetchSeq) { S.expenses = d; prune(); } });
+    if (v === "report") return api("GET", "report?hide=" + hide + (S.rm ? "&month=" + S.rm : "")).then(function (d) { if (my === fetchSeq) { S.report = d; S.rm = d.month; prune(); } });
+    return api("GET", "photos?hide=" + hide + (S.pm ? "&month=" + S.pm : "")).then(function (d) { if (my === fetchSeq) { S.photos = d; S.pm = d.month; prune(); } });
   }
   function load(manual) {
     var v = view;
     return fetchView().then(function () { if (view !== v) return; S.failed = null; render(); if (manual) toast("已更新", null); })
-      .catch(function (e) {
-        if (ERR[e.code] || e.code === "no_login") return fatal(e);
-        if (view !== v) return;
-        S.failed = { view: v, message: msgOf(e), offline: e.code === "offline" };
-        if (editing()) toast(S.failed.message, null); else keepScroll(render);
-      });
+      .catch(function (e) { loadFailed(v, e); });
+  }
+  function loadFailed(v, e) {
+    if (ERR[e.code] || e.code === "no_login") return fatal(e);
+    if (view !== v) return;
+    S.failed = { view: v, message: msgOf(e), offline: e.code === "offline" };
+    if (editing()) toast(S.failed.message, null); else keepScroll(render);
   }
   // 網路回來、或錯誤畫面停著時自動再試
   var bootFailed = false;
@@ -777,6 +786,7 @@ __LOGIC__
     var main = h("main", null, monthBar(d.month, d.earliest, function (m) { S.failed = null; S.rm = m; S.report = null; R.day = null; R.more = false; render(); load(); }));
     if (!d.currencies.length) {
       main.appendChild(h("div", { class: "empty" }, h("b", { text: "🧾" }), "這個月還沒有花費", h("br"), "到「記一筆」記下第一筆吧"));
+      d.entries.forEach(function (x) { main.appendChild(entryRow(x)); });    // 全部都在等著刪：劃掉的列留著
       return frame("花費月報", main);
     }
     var g = d.currencies.filter(function (c) { return c.currency === R.cur; })[0] || d.currencies[0];
@@ -807,8 +817,9 @@ __LOGIC__
     var list = d.entries.filter(function (x) { return !R.day || x.date === R.day; });
     if (R.day) {
       var n = d.photoDays[R.day] || 0;
+      var kept = list.filter(function (x) { return !pend.has("expense:" + x.id); }).length;
       main.appendChild(h("div", { class: "box daybox" }, h("h3", { text: dayText(R.day) }),
-        h("div", { text: list.length ? list.length + " 筆花費" : "這天沒有花費" }),
+        h("div", { text: kept ? kept + " 筆花費" : "這天沒有花費" }),
         h("div", { class: "row" }, h("span", { text: "📷 " + (n ? n + " 張照片／單據" : "這天沒有照片") }),
           n ? h("button", { class: "link", onclick: function () { openPhotos(R.day); }, text: "看照片 ›" }) : null),
         h("button", { class: "btn ghost wide", onclick: function () { R.day = null; keepScroll(renderReport); }, text: "看整個月" })));

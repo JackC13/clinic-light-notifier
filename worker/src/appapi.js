@@ -318,12 +318,21 @@ const expenseView = (r, home, names, { now, tz }) => {
   };
 };
 
-async function listExpenses(ctx) {
+/**
+ * hide=3,5：小程式裡按了刪除、還在 5 秒可復原期間的花費。總額和統計先不算它們（明細照列，畫面劃掉）。
+ * 只留下整數，可以直接接進 SQL。
+ */
+function skipSql(hide) {
+  const ids = String(hide ?? "").split(",").filter((s) => /^\d{1,15}$/.test(s)).slice(0, 100);
+  return ids.length ? ` AND id NOT IN (${ids.join(",")})` : "";
+}
+
+async function listExpenses(ctx, hide) {
   const db = ctx.env.DB;
   const [{ results }, setting, month] = await Promise.all([
     db.prepare("SELECT * FROM expenses WHERE chat_id = ? ORDER BY spent_on DESC, id DESC LIMIT ?").bind(ctx.chatId, RECENT_EXPENSES).all(),
     db.prepare("SELECT currency FROM chat_settings WHERE chat_id = ?").bind(ctx.chatId).first(),
-    monthTotal(ctx),
+    monthTotal(ctx, skipSql(hide)),
   ]);
   const names = new Map();
   await Promise.all([...new Set(results.map((r) => r.user_id).filter(Boolean))].map(async (u) => names.set(u, await memberName(ctx.env, ctx.chatId, u))));
@@ -371,17 +380,18 @@ async function nameMap(ctx, userIds) {
  * 月報：依「幣別」分開統計（不換算、不相加）。每個幣別各自有總額、分類、每天、每個人；
  * 明細（最多 400 筆，新到舊）與每天的照片張數另外給，給畫面點某一天時用。
  */
-async function monthReport(ctx, monthIn) {
+async function monthReport(ctx, monthIn, hide) {
   const month = parseMonth(monthIn, ctx);
   const [from, to] = monthRange(month);
   const db = ctx.env.DB;
   const W = "chat_id = ? AND spent_on BETWEEN ? AND ?";
   const args = [ctx.chatId, from, to];
+  const SUMS = W + skipSql(hide);
   const [home, byCat, byDay, byUser, detail, photos, firstExp, firstPhoto] = await Promise.all([
     homeCurrency(ctx),
-    db.prepare(`SELECT currency, category, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency, category`).bind(...args).all(),
-    db.prepare(`SELECT currency, spent_on AS day, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency, spent_on`).bind(...args).all(),
-    db.prepare(`SELECT currency, user_id, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${W} GROUP BY currency, user_id`).bind(...args).all(),
+    db.prepare(`SELECT currency, category, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${SUMS} GROUP BY currency, category`).bind(...args).all(),
+    db.prepare(`SELECT currency, spent_on AS day, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${SUMS} GROUP BY currency, spent_on`).bind(...args).all(),
+    db.prepare(`SELECT currency, user_id, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE ${SUMS} GROUP BY currency, user_id`).bind(...args).all(),
     db.prepare(`SELECT * FROM expenses WHERE ${W} ORDER BY spent_on DESC, id DESC LIMIT ?`).bind(...args, MAX_REPORT_ROWS).all(),
     db.prepare("SELECT day, COUNT(*) AS n FROM day_photos WHERE chat_id = ? AND day BETWEEN ? AND ? GROUP BY day").bind(ctx.chatId, from, to).all(),
     db.prepare("SELECT MIN(spent_on) AS d FROM expenses WHERE chat_id = ?").bind(ctx.chatId).first(),
@@ -482,13 +492,13 @@ const photoView = (r, names) => ({
 });
 
 /** 一個月的照片，依日期新到舊；每天附當天的花費總額（依幣別分開） */
-async function listPhotos(ctx, monthIn) {
+async function listPhotos(ctx, monthIn, hide) {
   const month = parseMonth(monthIn, ctx);
   const [from, to] = monthRange(month);
   const db = ctx.env.DB;
   const [photos, spent, home, left, firstPhoto] = await Promise.all([
     db.prepare("SELECT * FROM day_photos WHERE chat_id = ? AND day BETWEEN ? AND ? ORDER BY day DESC, seq").bind(ctx.chatId, from, to).all(),
-    db.prepare("SELECT spent_on AS day, currency, SUM(cents) AS total FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ? GROUP BY spent_on, currency").bind(ctx.chatId, from, to).all(),
+    db.prepare("SELECT spent_on AS day, currency, SUM(cents) AS total FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ?" + skipSql(hide) + " GROUP BY spent_on, currency").bind(ctx.chatId, from, to).all(),
     homeCurrency(ctx),
     invitedPhotosLeft(ctx),
     db.prepare("SELECT MIN(day) AS d FROM day_photos WHERE chat_id = ?").bind(ctx.chatId).first(),
@@ -614,8 +624,8 @@ export async function handleAppApi(request, env, exec) {
       return r ? json(r) : gone();
     }
     if (method === "POST" && path === "expenses/restore") return json(await restoreExpense(ctx), 201);
-    if (method === "GET" && path === "report") return json(await monthReport(ctx, url.searchParams.get("month")));
-    if (method === "GET" && path === "photos") return json(await listPhotos(ctx, url.searchParams.get("month")));
+    if (method === "GET" && path === "report") return json(await monthReport(ctx, url.searchParams.get("month"), url.searchParams.get("hide")));
+    if (method === "GET" && path === "photos") return json(await listPhotos(ctx, url.searchParams.get("month"), url.searchParams.get("hide")));
     if (method === "POST" && path === "photos") {
       const r = await uploadPhoto(ctx, request, url);
       return r instanceof Response ? r : json(r, 201);
@@ -632,7 +642,7 @@ export async function handleAppApi(request, env, exec) {
       if (url.searchParams.get("undo") === "1") { await expDelete({ id }, ctx, true); return json({ ok: true }); }
       return json(await deleteExpense(ctx, id));
     }
-    if (method === "GET" && path === "expenses") return json(await listExpenses(ctx));
+    if (method === "GET" && path === "expenses") return json(await listExpenses(ctx, url.searchParams.get("hide")));
     if (method === "POST" && path === "expenses") return json(await createExpense(ctx, await readBody(request)), 201);
   } catch (e) {
     if (e instanceof BadRequest) return fail(400, "bad_request", e.message);

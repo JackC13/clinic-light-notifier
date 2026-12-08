@@ -979,3 +979,23 @@ test("storage: 沒跑 migration 時寧可不收", async (t) => {
   assert.equal(r.status, 507);
   assert.equal(env.IMAGES.m.size, 0);
 });
+
+test("app: 等著刪除的花費（hide）不算進月報、本月總額和相簿的花費，但明細照列", async (t) => {
+  fakeLine(t);
+  const env = makeEnv();
+  const a = (await call(env, "POST", "expenses", { body: { amount: "100", title: "午餐" } })).body.id;
+  const b = (await call(env, "POST", "expenses", { body: { amount: "50", title: "加油" } })).body.id;
+  const get = async (path) => (await call(env, "GET", path)).body;
+
+  const r = await get(`report?hide=${a}`);
+  assert.equal(r.count, 1);
+  const [g] = r.currencies;
+  assert.deepEqual([g.cents, g.categories.map((c) => c.key), g.days.map((d) => d.cents), g.people.map((p) => p.cents)], [5000, ["transport"], [5000], [5000]]);
+  assert.deepEqual(r.entries.map((x) => x.id), [b, a]);
+  assert.equal((await get(`expenses?hide=${a}`)).monthCount, 1);
+  assert.deepEqual((await get(`report?hide=${a},${b}`)).currencies, []);
+
+  assert.equal((await get("report?hide=")).count, 2);                    // 復原後就算回來
+  assert.equal((await get("report?hide=1);DROP TABLE expenses;--")).count, 2);
+  assert.equal(rows(env, "SELECT * FROM expenses").length, 2);           // hide 不會刪任何東西
+});

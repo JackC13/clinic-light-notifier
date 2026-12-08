@@ -68,4 +68,5 @@ test("頁面的 script 可以解析（邏輯有嵌進去）", () => {
   assert.match(script, /function createPending/);
   assert.doesNotMatch(script, /__LOGIC__|\$\{/);
   new Function(script);
+  for (const path of ["expenses", "report", "photos"]) assert.ok(script.includes(`"${path}?hide="`), `${path} 要帶著等待刪除的花費`);
 });
