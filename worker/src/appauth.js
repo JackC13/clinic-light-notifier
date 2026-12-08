@@ -2,7 +2,7 @@
 //
 //   聊天室連結：機器人在聊天室裡發出 https://liff.line.me/<LIFF_ID>?c=<token>&v=notes|expense
 //     token = base64url(JSON {c: chatId, e: 到期秒數}) + "." + base64url(HMAC-SHA256)
-//     簽章金鑰：secret APP_SIGNING_KEY（沒設就用 LINE_CHANNEL_SECRET），效期 30 天
+//     簽章金鑰：secret APP_SIGNING_KEY（沒設就用 LINE_CHANNEL_SECRET），效期 30 天（「公告卡」的置頂連結 10 年）
 //   API 呼叫：Authorization: Bearer <LIFF ID token>、X-Chat-Token: <聊天室 token>
 //     ID token 交給 LINE 驗證（POST /oauth2/v2.1/verify，client_id = LINE_LOGIN_CHANNEL_ID）
 //
@@ -14,6 +14,9 @@ import { memberProfile } from "./line.js";
 import { chatTimezone } from "./tz.js";
 
 export const TOKEN_TTL_MS = 30 * 86400_000;
+// 置頂在群組公告的連結不能一個月就壞掉。token 只決定「看哪個聊天室」，不是通行證：
+// 每次 API 呼叫仍要 LIFF ID token、聊天室仍在授權名單、本人現在仍是成員，所以效期長也不會讓外人看到資料
+export const PINNED_TTL_MS = 3650 * 86400_000;
 const RATE_LIMIT_PER_MIN = 90;
 const ID_TOKEN_CACHE_MS = 5 * 60_000;
 
@@ -37,9 +40,9 @@ async function hmac(env, data) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(`liff-chat.${data}`)));
 }
 
-/** 簽一個聊天室 token（30 天） */
-export async function signChatToken(env, chatId, now = Date.now()) {
-  const payload = b64url(enc.encode(JSON.stringify({ c: chatId, e: Math.floor((now + TOKEN_TTL_MS) / 1000) })));
+/** 簽一個聊天室 token（預設 30 天） */
+export async function signChatToken(env, chatId, now = Date.now(), ttl = TOKEN_TTL_MS) {
+  const payload = b64url(enc.encode(JSON.stringify({ c: chatId, e: Math.floor((now + ttl) / 1000) })));
   return `${payload}.${b64url(await hmac(env, payload))}`;
 }
 
@@ -65,9 +68,9 @@ export async function verifyChatToken(env, token, now = Date.now()) {
 }
 
 /** 聊天室裡發出去的連結：v = "notes" | "expense" */
-export async function appLink(env, chatId, view, now = Date.now()) {
+export async function appLink(env, chatId, view, now = Date.now(), ttl = TOKEN_TTL_MS) {
   if (!appConfigured(env)) return null;
-  const c = await signChatToken(env, chatId, now);
+  const c = await signChatToken(env, chatId, now, ttl);
   return `https://liff.line.me/${encodeURIComponent(env.LIFF_ID)}?c=${c}&v=${view}`;
 }
 
