@@ -40,6 +40,8 @@ INVITED_PUSH = "off"
 
 # 每天的照片：超過幾天自動刪除（沒設＝永久保留；KV 免費 1GB）
 # PHOTO_RETENTION_DAYS = "365"
+# 照片總容量到這裡就不再收新照片（MB，預設 900，最多 950；KV 免費 1GB）
+# PHOTO_STORAGE_LIMIT_MB = "900"
 # 受邀聊天室每天最多存幾張照片
 INVITED_PHOTO_DAILY_LIMIT = "10"
 

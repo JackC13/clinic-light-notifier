@@ -5,7 +5,10 @@
 
 import { authenticate } from "./appauth.js";
 import { NOTE_CATEGORIES } from "./commands.js";
-import { MAX_NOTES_PER_CHAT, noteLabel, noteHist, NOTE_UNDO_MS, noteUndoKey } from "./notes.js";
+import { MAX_NOTES_PER_CHAT, MAX_REMINDERS_PER_CHAT, MAX_REMIND_AHEAD, noteLabel, noteHist, NOTE_UNDO_MS, noteUndoKey } from "./notes.js";
+import { saveImage } from "./storage.js";
+import { invitedPush } from "./access.js";
+import { parsePickedDatetime } from "./picker.js";
 import { dayIn, toWall, zoneName, zoneNote } from "./tz.js";
 import { insertNumbered } from "./seq.js";
 import { logHistory, memberName } from "./history.js";
@@ -95,6 +98,7 @@ async function me(ctx) {
   ];
   return {
     name, chatName, today: dayIn(ctx.now, ctx.tz), now: ctx.now,
+    nowWall: toWall(ctx.now, ctx.tz), remindEnabled: remindEnabled(ctx), maxNotesPerAdd: MAX_NOTES_PER_ADD,
     timezone: ctx.tz, zone: zoneNote(ctx.tz) ? `${zoneName(ctx.tz)}時間` : "",
     defaultCurrency: home ?? "",
     currencies,
@@ -108,6 +112,7 @@ async function me(ctx) {
 
 const noteView = (ctx, n, dueAt = null) => ({
   id: n.id, num: n.num, category: n.category, text: n.text, hasImage: Boolean(n.image_key),
+  ...(n.image_key ? { thumb: `/img/${n.image_key}_p`, full: `/img/${n.image_key}` } : {}),
   dueAt, dueWall: dueAt === null ? null : toWall(dueAt, ctx.tz),     // dueWall：畫面直接用 getUTC* 顯示當地時間
 });
 
@@ -128,15 +133,75 @@ async function listNotes(ctx) {
 const findNote = (ctx, id) =>
   ctx.env.DB.prepare("SELECT * FROM notes WHERE id = ? AND chat_id = ?").bind(id, ctx.chatId).first();
 
+// ── 提醒（跟聊天室的提醒同一張表；到時由排程推播） ──
+
+// 受邀聊天室沒開 INVITED_PUSH 時，聊天室不能設提醒，小程式也一樣
+const remindEnabled = (ctx) => !ctx.invited || invitedPush(ctx.env);
+
+/** "2026-12-08T20:00"（聊天室時區）→ epoch ms */
+function parseRemindAt(ctx, v) {
+  if (!remindEnabled(ctx)) bad("這個聊天室沒有開放定時提醒");
+  const at = parsePickedDatetime({ datetime: v }, ctx.tz);
+  if (at === null) bad("提醒時間不對，請再選一次");
+  if (at <= ctx.now + 30_000) bad("這個時間已經過了，請選之後的時間");
+  if (at > ctx.now + MAX_REMIND_AHEAD) bad("最多只能設一年內的提醒");
+  return at;
+}
+
+const remindersOf = async (ctx, noteId) => (await ctx.env.DB.prepare(
+  "SELECT * FROM reminders WHERE chat_id = ? AND (',' || note_ids || ',') LIKE ? ORDER BY due_at, id",
+).bind(ctx.chatId, `%,${noteId},%`).all()).results;
+
+async function checkReminderRoom(ctx) {
+  const n = (await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM reminders WHERE chat_id = ?").bind(ctx.chatId).first()).n;
+  if (n >= MAX_REMINDERS_PER_CHAT) bad(`提醒最多 ${MAX_REMINDERS_PER_CHAT} 筆，請先取消一些`);
+}
+
+const insertReminder = (ctx, notes, at) => insertNumbered(ctx.env.DB, "reminders", ctx.chatId, {
+  text: notes.map(noteLabel).join("｜").slice(0, 200), due_at: at, note_ids: notes.map((n) => n.id).join(","), created_by: ctx.userId, created_at: ctx.now,
+});
+
+/**
+ * 改（at＝時間）或取消（at＝null）畫面上顯示的那一個提醒（這筆記事最早的那個）。
+ * 一個提醒掛好幾筆記事時（「明天帶月餅跟餅乾」），只動這一筆，其他記事照原時間提醒。
+ */
+async function setReminder(ctx, note, at) {
+  const db = ctx.env.DB;
+  const [first] = await remindersOf(ctx, note.id);
+  const others = first ? first.note_ids.split(",").filter((x) => Number(x) !== note.id) : [];
+  if (first && !others.length) {
+    if (at === null) await db.prepare("DELETE FROM reminders WHERE id = ? AND chat_id = ?").bind(first.id, ctx.chatId).run();
+    else await db.prepare("UPDATE reminders SET due_at = ? WHERE id = ? AND chat_id = ?").bind(at, first.id, ctx.chatId).run();
+    return;
+  }
+  if (at !== null) await checkReminderRoom(ctx);
+  if (first) await db.prepare("UPDATE reminders SET note_ids = ? WHERE id = ? AND chat_id = ?").bind(others.join(","), first.id, ctx.chatId).run();
+  if (at !== null) await insertReminder(ctx, [note], at);
+}
+
+const MAX_NOTES_PER_ADD = 10;          // 免費方案一個請求最多 50 個 D1 查詢
+
+/** split＝跟聊天指令一樣用「、」分成多筆 */
 async function addNote(ctx, body) {
   const category = categoryKey(body.category ?? "other");
-  const text = cleanText(body.text, MAX_NOTE_LEN) || bad("請輸入內容");
+  const raw = String(body.text ?? "");
+  const texts = (body.split ? raw.split("、") : [raw]).map((t) => cleanText(t, MAX_NOTE_LEN)).filter(Boolean);
+  if (!texts.length) bad("請輸入內容");
+  if (texts.length > MAX_NOTES_PER_ADD) bad(`一次最多加 ${MAX_NOTES_PER_ADD} 筆，請分次加`);
+  const at = body.remindAt ? parseRemindAt(ctx, body.remindAt) : null;
   const db = ctx.env.DB;
   const count = (await db.prepare("SELECT COUNT(*) AS n FROM notes WHERE chat_id = ?").bind(ctx.chatId).first()).n;
-  if (count + 1 > MAX_NOTES_PER_CHAT) bad(`記事最多 ${MAX_NOTES_PER_CHAT} 筆，請先完成一些`);
-  const { id, num } = await insertNumbered(db, "notes", ctx.chatId, { category, text, created_at: ctx.now });
-  await logHistory(ctx, noteHist("add", [{ id, category, text }]));
-  return { note: noteView(ctx, { id, num, category, text }) };
+  if (count + texts.length > MAX_NOTES_PER_CHAT) bad(`記事最多 ${MAX_NOTES_PER_CHAT} 筆，請先完成一些`);
+  if (at !== null) await checkReminderRoom(ctx);
+  const rows = [];
+  for (const text of texts) {
+    const { id, num } = await insertNumbered(db, "notes", ctx.chatId, { category, text, created_at: ctx.now });
+    rows.push({ id, num, category, text });
+  }
+  await logHistory(ctx, noteHist("add", rows));
+  if (at !== null) await insertReminder(ctx, rows, at);
+  const notes = rows.map((n) => noteView(ctx, n, at));
+  return { note: notes[0], notes };
 }
 
 /**
@@ -233,11 +298,15 @@ async function editNote(ctx, id, body) {
   if (!note) return null;
   const category = body.category == null ? note.category : categoryKey(body.category);
   const text = body.text == null ? note.text : cleanText(body.text, MAX_NOTE_LEN) || bad("請輸入內容");
+  // remindAt：沒帶＝不動；null＝取消；字串＝新時間。先檢查完再寫入
+  const at = body.remindAt === undefined ? undefined : body.remindAt === null ? null : parseRemindAt(ctx, body.remindAt);
+  if (at !== undefined) await setReminder(ctx, { ...note, category, text }, at);
   if (category !== note.category || text !== note.text) {
     await ctx.env.DB.prepare("UPDATE notes SET category = ?, text = ? WHERE id = ? AND chat_id = ?").bind(category, text, note.id, ctx.chatId).run();
     await logHistory(ctx, [{ kind: "note", action: "edit", ref_id: note.id, text: `${noteLabel(note)} → ${noteLabel({ category, text })}` }]);
   }
-  return { note: noteView(ctx, { ...note, category, text }) };
+  const [next] = await remindersOf(ctx, note.id);
+  return { note: noteView(ctx, { ...note, category, text }, next?.due_at ?? null) };
 }
 
 const expenseView = (r, home, names, { now, tz }) => {
@@ -500,8 +569,8 @@ async function uploadPhoto(ctx, request, url) {
   const caption = cleanText(form.get("caption"), MAX_CAPTION_LEN) || null;
 
   const key = crypto.randomUUID().replace(/-/g, "");
-  await ctx.env.IMAGES.put(`img:${key}`, body, { metadata: { type } });
-  await ctx.env.IMAGES.put(`img:${key}_p`, prev, { metadata: { type: prevType } });
+  const refused = await saveImage(ctx, key, { body, type }, { body: prev, type: prevType });
+  if (refused) return fail(507, "storage_full", refused);
   const ins = await insertPhotoRow(ctx, day, key, caption);     // 失敗時會把剛寫的圖刪掉
   if (ins.full) bad(`這天已經 ${MAX_PHOTOS_PER_DAY} 張了（每天最多 ${MAX_PHOTOS_PER_DAY} 張）`);
   if (ins.daily) bad(`這個聊天室今天最多存 ${invitedPhotoLimit(ctx.env)} 張照片（保護免費額度），明天再存吧`);

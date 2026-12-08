@@ -8,6 +8,7 @@ import worker from "../src/index.js";
 import { parseCommand } from "../src/commands.js";
 import { signChatToken, verifyChatToken, appLink, appConfigured, __clearIdCacheForTest, __clearMemberCacheForTest, TOKEN_TTL_MS, PINNED_TTL_MS } from "../src/appauth.js";
 import { appHtml } from "../src/appui.js";
+import { storageLimit, storedBytes, measureImages } from "../src/storage.js";
 
 const NOW = Date.parse("2026-12-07T04:00:00Z");     // 台北 12/7（一）12:00
 const FAMILY = "Cfamily", GUEST = "Cguest", STRANGER = "Cstranger";
@@ -861,4 +862,120 @@ test("app notes/recent、restore：要登入，而且只看得到、放得回自
   assert.deepEqual((await call(env, "GET", "notes/recent", { chat: GUEST })).body.notes, []);
   assert.equal((await call(env, "POST", "notes/restore", { chat: GUEST, body: { id: 1 } })).status, 400);
   assert.equal((await call(env, "POST", "notes/restore", { body: { id: 1 } })).status, 201);
+});
+
+// ───────────────────────── 附圖、連續新增、提醒、照片容量 ─────────────────────────
+
+const setup = (t, o) => { fakeLine(t); __clearIdCacheForTest(); return makeEnv(o); };
+
+test("app notes: 用「、」一次加多筆（跟聊天指令一樣），超過上限整批不收", async (t) => {
+  const env = setup(t);
+  const r = await call(env, "POST", "notes", { body: { category: "buy", text: "牛奶、 雞蛋 、、吐司", split: true } });
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.body.notes.map((n) => [n.num, n.text]), [[1, "牛奶"], [2, "雞蛋"], [3, "吐司"]]);
+  assert.equal(rows(env, "SELECT * FROM history WHERE action = 'add'").length, 3);
+  // 沒帶 split 的照舊是一筆
+  assert.equal((await call(env, "POST", "notes", { body: { text: "鹽、糖" } })).body.notes.length, 1);
+  assert.equal((await call(env, "POST", "notes", { body: { text: "、、", split: true } })).status, 400);
+  assert.equal((await call(env, "POST", "notes", { body: { text: "a、b、c、d、e、f、g、h、i、j、k", split: true } })).status, 400);
+  for (let i = 0; i < 95; i++) env.DB.raw.prepare("INSERT INTO notes (chat_id, num, category, text, created_at) VALUES (?, ?, 'buy', 'x', 1)").run(FAMILY, 100 + i);
+  const over = await call(env, "POST", "notes", { body: { text: "甲、乙", split: true } });
+  assert.match(over.body.message, /記事最多 100 筆/);
+  assert.equal(rows(env, "SELECT * FROM notes").length, 99);
+});
+
+test("app notes: 提醒用聊天室時區；新增、改時間、取消", async (t) => {
+  const env = setup(t);
+  env.DB.raw.prepare("INSERT INTO chat_settings (chat_id, timezone) VALUES (?, 'Australia/Sydney')").run(FAMILY);
+  const n = (await call(env, "POST", "notes", { body: { text: "帶傘", remindAt: "2026-12-08T08:00" } })).body.note;
+  const due = () => rows(env, "SELECT due_at, note_ids FROM reminders");
+  assert.deepEqual(due(), [{ due_at: Date.parse("2026-12-07T21:00:00Z"), note_ids: String(n.id) }]);     // 雪梨 UTC+11
+  const changed = await call(env, "PATCH", `notes/${n.id}`, { body: { remindAt: "2026-12-09T20:00" } });
+  assert.equal(new Date(changed.body.note.dueWall).toISOString().slice(0, 16), "2026-12-09T20:00");
+  assert.equal(due().length, 1);
+  // 只改文字不動提醒
+  assert.ok((await call(env, "PATCH", `notes/${n.id}`, { body: { text: "雨傘" } })).body.note.dueAt);
+  const off = await call(env, "PATCH", `notes/${n.id}`, { body: { remindAt: null } });
+  assert.equal(off.body.note.dueAt, null);
+  assert.deepEqual(due(), []);
+  // 過去、格式不對、太遠：拒絕，而且文字也沒被改
+  for (const remindAt of ["2026-12-01T08:00", "明天", "2029-01-01T08:00"]) {
+    assert.equal((await call(env, "PATCH", `notes/${n.id}`, { body: { text: "改了", remindAt } })).status, 400, remindAt);
+  }
+  assert.equal(rows(env, "SELECT text FROM notes")[0].text, "雨傘");
+});
+
+test("app notes: 好幾筆共用的提醒，改或取消只動這一筆", async (t) => {
+  const env = setup(t);
+  const [a, b] = (await call(env, "POST", "notes", { body: { text: "月餅、餅乾", split: true, remindAt: "2026-12-08T08:00" } })).body.notes;
+  assert.deepEqual(rows(env, "SELECT note_ids FROM reminders"), [{ note_ids: `${a.id},${b.id}` }]);
+  await call(env, "PATCH", `notes/${a.id}`, { body: { remindAt: "2026-12-08T20:00" } });
+  assert.deepEqual(rows(env, "SELECT note_ids, due_at FROM reminders ORDER BY due_at"), [
+    { note_ids: String(b.id), due_at: Date.parse("2026-12-08T00:00:00Z") },
+    { note_ids: String(a.id), due_at: Date.parse("2026-12-08T12:00:00Z") },
+  ]);
+  await call(env, "PATCH", `notes/${b.id}`, { body: { remindAt: null } });
+  assert.deepEqual(rows(env, "SELECT note_ids FROM reminders"), [{ note_ids: String(a.id) }]);
+});
+
+test("app notes: 受邀聊天室沒開推播就不能設提醒；提醒有上限", async (t) => {
+  const env = setup(t);
+  env.DB.raw.prepare("INSERT INTO invited_chats (chat_id, added_at, label) VALUES (?, 1, '訪客')").run(GUEST);
+  assert.equal((await call(env, "GET", "me", { chat: GUEST })).body.remindEnabled, false);
+  const r = await call(env, "POST", "notes", { chat: GUEST, body: { text: "x", remindAt: "2026-12-08T08:00" } });
+  assert.match(r.body.message, /沒有開放定時提醒/);
+  assert.equal(rows(env, "SELECT * FROM notes").length, 0);
+  assert.equal((await call({ ...env, INVITED_PUSH: "on" }, "GET", "me", { chat: GUEST })).body.remindEnabled, true);
+  for (let i = 1; i <= 50; i++) env.DB.raw.prepare("INSERT INTO reminders (chat_id, num, text, due_at, created_at) VALUES (?, ?, 'x', 9e12, 1)").run(FAMILY, i);
+  assert.match((await call(env, "POST", "notes", { body: { text: "y", remindAt: "2026-12-08T08:00" } })).body.message, /提醒最多 50/);
+});
+
+test("app notes: 有附圖的記事回傳縮圖和原圖網址", async (t) => {
+  const env = setup(t);
+  await call(env, "POST", "notes", { body: { text: "尿布" } });
+  env.DB.raw.prepare("UPDATE notes SET image_key = ?").run("a".repeat(32));
+  const [n] = (await call(env, "GET", "notes")).body.notes;
+  assert.deepEqual([n.thumb, n.full], [`/img/${"a".repeat(32)}_p`, `/img/${"a".repeat(32)}`]);
+});
+
+const BIG = () => { const b = new Uint8Array(300 * 1024); b.set([0xff, 0xd8, 0xff]); return b; };
+const MB = 1024 * 1024;
+
+test("storage: 超過上限就不收（什麼都不留）、通知管理者一次；刪照片後又能存", async (t) => {
+  const env = setup(t, { PHOTO_STORAGE_LIMIT_MB: "1" });
+  const one = await upload(env, "2026-12-07", { image: BIG() });     // 沒給縮圖＝原圖存兩份 ≈ 0.6MB
+  assert.equal(one.status, 201);
+  assert.equal(rows(env, "SELECT bytes FROM image_sizes")[0].bytes, 600 * 1024);
+  const two = await upload(env, "2026-12-07", { image: BIG() });
+  assert.equal(two.status, 507);
+  assert.match(two.body.message, /照片空間快滿了/);
+  await upload(env, "2026-12-07", { image: BIG() });
+  assert.equal(env.IMAGES.m.size, 2);
+  assert.equal(rows(env, "SELECT * FROM image_sizes").length, 1);
+  assert.equal(rows(env, "SELECT * FROM day_photos").length, 1);
+  assert.equal(rows(env, "SELECT * FROM reports WHERE kind = 'storage' AND message LIKE '%已達上限%'").length, 1);
+  await call(env, "DELETE", `photos/${one.body.photo.id}`);
+  assert.equal(rows(env, "SELECT * FROM image_sizes").length, 0);
+  assert.equal((await upload(env, "2026-12-07", { image: BIG() })).status, 201);
+});
+
+test("storage: 上限最多 950MB、預設 900；還沒量到的舊照片先高估；量過後用實際大小", async () => {
+  assert.equal(storageLimit({}), 900 * MB);
+  assert.equal(storageLimit({ PHOTO_STORAGE_LIMIT_MB: "5000" }), 950 * MB);
+  const env = makeEnv();
+  env.DB.raw.prepare("INSERT INTO day_photos (chat_id, day, seq, image_key, created_at) VALUES ('c', '2026-12-01', 1, 'old', 1)").run();
+  assert.equal(await storedBytes(env), 3 * MB);
+  await env.IMAGES.put("img:old", new ArrayBuffer(1000)); await env.IMAGES.put("img:old_p", new ArrayBuffer(100));
+  env.IMAGES.list = async () => ({ keys: [...env.IMAGES.m.keys()].map((name) => ({ name })), list_complete: true });
+  assert.equal(await measureImages(env, NOW), 1);
+  assert.equal(await storedBytes(env), 1100);
+  assert.equal(await measureImages(env, NOW), 0);
+});
+
+test("storage: 沒跑 migration 時寧可不收", async (t) => {
+  const env = setup(t);
+  env.DB.raw.exec("DROP TABLE image_sizes");
+  const r = await upload(env, "2026-12-07", { image: BIG() });
+  assert.equal(r.status, 507);
+  assert.equal(env.IMAGES.m.size, 0);
 });
