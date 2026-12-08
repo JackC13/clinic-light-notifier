@@ -57,13 +57,18 @@ export function parseAmount(token) {
 }
 
 const CURRENCY_NAMES = { 台幣: "TWD", 新台幣: "TWD", 臺幣: "TWD", 澳幣: "AUD", 澳元: "AUD", 美金: "USD", 美元: "USD", 日幣: "JPY", 日圓: "JPY", 人民幣: "CNY",
-  歐元: "EUR", 英鎊: "GBP", 港幣: "HKD", 紐幣: "NZD", 新幣: "SGD", 韓元: "KRW", 韓幣: "KRW" };
+  歐元: "EUR", 英鎊: "GBP", 港幣: "HKD", 紐幣: "NZD", 紐西蘭幣: "NZD", 紐元: "NZD", 紐西蘭元: "NZD", 新幣: "SGD", 韓元: "KRW", 韓幣: "KRW" };
 const SYMBOL = { TWD: "NT$", AUD: "A$", USD: "US$", NZD: "NZ$", HKD: "HK$", SGD: "S$", JPY: "¥", CNY: "CN¥", EUR: "€", GBP: "£", KRW: "₩" };
 
-/** 「AUD」「澳幣」→ "AUD"；不認得回傳 null */
+export const CURRENCY_LABEL = { TWD: "台幣", AUD: "澳幣", USD: "美元", JPY: "日圓", EUR: "歐元", GBP: "英鎊", HKD: "港幣", NZD: "紐幣", SGD: "新幣", CNY: "人民幣", KRW: "韓元" };
+/** 回覆裡的幣別名稱："NZD" → "紐幣（NZD）"；沒有中文名的照舊顯示代碼 */
+export const currencyName = (code) => (CURRENCY_LABEL[code] ? `${CURRENCY_LABEL[code]}（${code}）` : code);
+
+/** 「AUD」「澳幣」「NZ$」→ 幣別代碼；不認得回傳 null */
 export function parseCurrency(s) {
   const t = String(s ?? "").trim();
-  if (CURRENCY_NAMES[t]) return CURRENCY_NAMES[t];
+  const known = CURRENCY_NAMES[t] ?? SYMBOL_CODE[t.toUpperCase()];
+  if (known) return known;
   return /^[A-Za-z]{3}$/.test(t) ? t.toUpperCase() : null;
 }
 
@@ -382,7 +387,7 @@ export function parseLedger(raw, now = Date.now()) {
     if (!arg) return { cmd: "currency" };
     if (/^(?:清除|預設|重設|不要|無|\$)$/.test(arg)) return { cmd: "currency", code: "" };
     const code = parseCurrency(arg);
-    return code ? { cmd: "currency", code } : { cmd: "usage", reason: "格式：幣別 AUD（或 TWD、USD…）；幣別 清除＝只顯示 $" };
+    return code ? { cmd: "currency", code } : { cmd: "usage", reason: "格式：幣別 紐幣（或 AUD、TWD、USD…）；幣別 清除＝只顯示 $" };
   }
 
   // 說明
@@ -491,7 +496,8 @@ export const EXPENSE_HELP = [
   "▶ 花費 12/7　（那天的花費＋照片張數）",
   "",
   "【幣別】",
-  "▶ 幣別 AUD　/　幣別 TWD　（聊天室的幣別；預設只顯示 $，不換算）",
+  "▶ 幣別 紐幣　/　幣別 AUD　/　幣別 TWD　（聊天室的幣別；預設只顯示 $，不換算）",
+  "▶ 紐幣也可以寫：紐西蘭幣、紐元、NZD、NZ$（例：花 12.5紐幣 咖啡、午餐 NZ$18）",
   "▶ 這筆花費寫了別的幣別（例如澳洲聊天室記 539台幣），就會記下那個幣別，明細會標出來；",
   "　 花費總額會依幣別分開算，不會把不同幣別加在一起，也不換算。",
   "",
