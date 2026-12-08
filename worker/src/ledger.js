@@ -160,10 +160,10 @@ export async function timezoneCmd({ input }, ctx) {
 export const expHelp = () => textMsg(EXPENSE_HELP, [quickText("💰 本月花費", "花費"), quickText("📷 存單據", "照片"), quickText("☰ 選單", "選單")]);
 
 /** 這個月的總額（選單上的小標籤）；還沒跑 migration 時回傳 null */
-export async function monthTotal(ctx) {
+export async function monthTotal(ctx, skip = "") {
   const today = dayIn(ctx.now, ctx.tz);
   try {
-    const { results } = await ctx.env.DB.prepare("SELECT currency, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ? GROUP BY currency")
+    const { results } = await ctx.env.DB.prepare("SELECT currency, SUM(cents) AS total, COUNT(*) AS n FROM expenses WHERE chat_id = ? AND spent_on BETWEEN ? AND ?" + skip + " GROUP BY currency")
       .bind(ctx.chatId, `${today.slice(0, 7)}-01`, `${today.slice(0, 7)}-31`).all();
     return { text: totalsText(results, await currencyOf(ctx)), n: results.reduce((a, r) => a + r.n, 0) };
   } catch {
