@@ -25,7 +25,7 @@ import { announcePreview, announceAnswer, isAdmin, ANNOUNCE_TTL } from "./announ
 import { userReport, reportList, reportError, cleanupReports } from "./report.js";
 import { insertNumbered, refWhere } from "./seq.js";
 import { appConfigured, appLink, PINNED_TTL_MS } from "./appauth.js";
-import { appHtml } from "./appui.js";
+import { appPage } from "./appui.js";
 import { handleAppApi } from "./appapi.js";
 import { MAX_NOTES_PER_CHAT, MAX_REMINDERS_PER_CHAT, MAX_REMIND_AHEAD, catOf, noteLabel, noteHist, deleteImages, cleanupNoteUndo } from "./notes.js";
 import { saveImage, measureImages } from "./storage.js";
@@ -42,9 +42,7 @@ export default {
     if (request.method === "GET" && url.pathname === "/") return new Response("clinic-light-bot OK");
     if (url.pathname === "/app" || url.pathname === "/app/") {
       if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
-      return new Response(appHtml(env), { headers: {
-        "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
-      } });
+      return appPage(request, env);
     }
     if (url.pathname.startsWith("/app/api/")) return handleAppApi(request, env, ctx);
     const img = url.pathname.match(/^\/img\/([0-9a-f]{32}(?:_p)?)$/);

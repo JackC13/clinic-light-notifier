@@ -137,7 +137,7 @@ test("/app：沒設定時頁面不帶 LIFF_ID（顯示還沒設定）；有設�
   assert.match(on.html, /var LIFF_ID = "1234-abcd";/);
   assert.match(on.html, /https:\/\/static\.line-scdn\.net\/liff\/edge\/2\/sdk\.js/);
   assert.match(on.res.headers.get("referrer-policy"), /no-referrer/);
-  assert.equal(on.res.headers.get("cache-control"), "no-store");
+  assert.equal(on.res.headers.get("cache-control"), "private, no-cache");
   // LIFF_ID 裡有怪字元不能跑進 script
   assert.match(appHtml(makeEnv({ LIFF_ID: '1";alert(1);"' })), /var LIFF_ID = "1alert1";/);
   assert.equal((await worker.fetch(new Request("https://x/app", { method: "POST" }), makeEnv(), {})).status, 405);

@@ -3,7 +3,7 @@
 // 只是回 JSON 而不是 LINE 訊息；而且不會推播任何東西到聊天室（推播會用掉每月額度）。
 // 每個請求只看得到簽章 token 裡那個聊天室的資料。
 
-import { authenticate } from "./appauth.js";
+import { authenticate, background } from "./appauth.js";
 import { NOTE_CATEGORIES } from "./commands.js";
 import { MAX_NOTES_PER_CHAT, MAX_REMINDERS_PER_CHAT, MAX_REMIND_AHEAD, noteLabel, noteHist, NOTE_UNDO_MS, noteUndoKey } from "./notes.js";
 import { saveImage } from "./storage.js";
@@ -31,6 +31,7 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;   // 跟聊天照片一樣
 const MAX_THUMB_BYTES = 1024 * 1024;
 const MAX_UPLOAD_BYTES = MAX_IMAGE_BYTES + MAX_THUMB_BYTES + 64 * 1024;
 const UNDO_MS = 10 * 60_000;           // 刪除花費後可以復原的時間
+const CHAT_NAME_TTL = 86400_000;       // 群組名稱多久向 LINE 重問一次
 
 const CURRENCY_LABEL = { TWD: "台幣", AUD: "澳幣", USD: "美元", JPY: "日圓", EUR: "歐元", GBP: "英鎊", HKD: "港幣", NZD: "紐幣", SGD: "新幣", CNY: "人民幣", KRW: "韓元" };
 const COMMON_CURRENCIES = ["TWD", "AUD", "USD", "JPY"];
@@ -82,15 +83,33 @@ function parseDate(v, { now, tz }) {
 
 // ───────────────────────── 資料 ─────────────────────────
 
+// 群組名稱存在 kv（每個聊天室一列）：過期先用舊的、背景再問 LINE，不讓畫面等
+async function cachedChatName(ctx) {
+  const db = ctx.env.DB, key = `chatname:${ctx.chatId}`;
+  const row = await db.prepare("SELECT value, updated_at FROM kv WHERE key = ?").bind(key).first();
+  if (row && ctx.now - row.updated_at < CHAT_NAME_TTL) return row.value;
+  const ask = async () => {
+    const name = await getChatName(ctx.env, ctx.chatId);
+    if (name) {
+      await db.prepare("INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)").bind(key, name, ctx.now).run();
+    }
+    return name;
+  };
+  if (!row) return ask();
+  await background(ctx.exec, ask());
+  return row.value;
+}
+
 async function me(ctx) {
   const db = ctx.env.DB;
-  const [name, setting, inv] = await Promise.all([
+  const [name, home, chatName] = await Promise.all([
     memberName(ctx.env, ctx.chatId, ctx.userId),
-    db.prepare("SELECT currency FROM chat_settings WHERE chat_id = ?").bind(ctx.chatId).first(),
-    ctx.invited ? db.prepare("SELECT label FROM invited_chats WHERE chat_id = ?").bind(ctx.chatId).first() : null,
+    homeCurrency(ctx),
+    (async () => {
+      const inv = ctx.invited ? await db.prepare("SELECT label FROM invited_chats WHERE chat_id = ?").bind(ctx.chatId).first() : null;
+      return inv?.label || (ctx.isDirect ? "我的聊天室" : (await cachedChatName(ctx)) || "聊天室");
+    })(),
   ]);
-  const chatName = inv?.label || (ctx.isDirect ? "我的聊天室" : (await getChatName(ctx.env, ctx.chatId)) || "聊天室");
-  const home = setting?.currency || null;
   const codes = [...new Set([home, ...COMMON_CURRENCIES].filter(Boolean))];
   const currencies = [
     ...(home ? [] : [{ code: "", label: "預設 $" }]),
@@ -329,14 +348,13 @@ function skipSql(hide) {
 
 async function listExpenses(ctx, hide) {
   const db = ctx.env.DB;
-  const [{ results }, setting, month] = await Promise.all([
+  const [{ results }, home, month] = await Promise.all([
     db.prepare("SELECT * FROM expenses WHERE chat_id = ? ORDER BY spent_on DESC, id DESC LIMIT ?").bind(ctx.chatId, RECENT_EXPENSES).all(),
-    db.prepare("SELECT currency FROM chat_settings WHERE chat_id = ?").bind(ctx.chatId).first(),
+    homeCurrency(ctx),
     monthTotal(ctx, skipSql(hide)),
   ]);
   const names = new Map();
   await Promise.all([...new Set(results.map((r) => r.user_id).filter(Boolean))].map(async (u) => names.set(u, await memberName(ctx.env, ctx.chatId, u))));
-  const home = setting?.currency || null;
   return { expenses: results.map((r) => expenseView(r, home, names, ctx)), month: month?.n ? month.text : null, monthCount: month?.n ?? 0 };
 }
 
@@ -367,6 +385,7 @@ function parseMonth(v, { now, tz }) {
 const monthRange = (m) => [`${m}-01`, `${m}-31`];
 
 async function homeCurrency(ctx) {
+  if (ctx.currency !== undefined) return ctx.currency;
   return (await ctx.env.DB.prepare("SELECT currency FROM chat_settings WHERE chat_id = ?").bind(ctx.chatId).first())?.currency || null;
 }
 
@@ -590,12 +609,30 @@ async function uploadPhoto(ctx, request, url) {
 
 // ───────────────────────── 路由 ─────────────────────────
 
+// 開啟時一次拿 me 和第一個畫面的資料。清單讀失敗時 data 給 null，頁面再照一般方式重抓、顯示錯誤
+async function boot(ctx, params) {
+  const view = params.get("view"), hide = params.get("hide");
+  const read = () => (view === "expense" ? listExpenses(ctx, hide)
+    : view === "report" ? monthReport(ctx, null, hide)
+    : view === "photos" ? listPhotos(ctx, null, hide)
+    : listNotes(ctx));
+  const [meData, data] = await Promise.all([
+    me(ctx),
+    read().catch(async (e) => {
+      console.error("app boot 清單失敗:", view, e);
+      await reportError({ env: ctx.env, exec: ctx.exec }, "app", `GET boot ${view}: ${e?.name}: ${e?.message}`);
+      return null;
+    }),
+  ]);
+  return { me: meData, data };
+}
+
 export async function handleAppApi(request, env, exec) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/app\/api\/?/, "");
   const method = request.method;
 
-  const auth = await authenticate(request, env).catch((e) => {
+  const auth = await authenticate(request, env, Date.now(), exec).catch((e) => {
     console.error("app auth:", e);
     return { status: 500, error: "server_error" };
   });
@@ -605,6 +642,7 @@ export async function handleAppApi(request, env, exec) {
 
   try {
     let m;
+    if (method === "GET" && path === "boot") return json(await boot(ctx, url.searchParams));
     if (method === "GET" && path === "me") return json(await me(ctx));
     if (method === "GET" && path === "notes") return json(await listNotes(ctx));
     const gone = () => fail(404, "not_found", "這筆已經不在了");

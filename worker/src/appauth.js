@@ -11,7 +11,7 @@
 
 import { familyChats, isInvited } from "./access.js";
 import { memberProfile } from "./line.js";
-import { chatTimezone } from "./tz.js";
+import { chatSettings, DEFAULT_TZ } from "./tz.js";
 
 export const TOKEN_TTL_MS = 30 * 86400_000;
 // 置頂在群組公告的連結不能一個月就壞掉。token 只決定「看哪個聊天室」，不是通行證：
@@ -107,16 +107,23 @@ export const __clearIdCacheForTest = () => idCache.clear();
 
 // ── 每個人每分鐘的呼叫上限（寫在 kv 表，每個人每分鐘一列，舊的順便清掉） ──
 
-async function rateLimited(env, userId, now) {
+// 回應不用等的寫入：交給 waitUntil（沒有 exec 時就直接等）
+export async function background(exec, work) {
+  const p = work.catch((e) => console.error("app 背景工作失敗:", e));
+  if (exec?.waitUntil) exec.waitUntil(p); else await p;
+}
+
+async function rateLimited(env, userId, now, exec) {
   const minute = Math.floor(now / 60_000);
   const key = `rl:${userId}:${minute}`;
   const db = env.DB;
-  await db.prepare(
+  const row = await db.prepare(
     `INSERT INTO kv (key, value, updated_at) VALUES (?, '1', ?)
-     ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at`,
-  ).bind(key, now).run();
-  const n = parseInt((await db.prepare("SELECT value FROM kv WHERE key = ?").bind(key).first())?.value ?? "1", 10);
-  if (n === 1) await db.prepare("DELETE FROM kv WHERE key LIKE ? AND key != ?").bind(`rl:${userId}:%`, key).run().catch(() => {});
+     ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = excluded.updated_at
+     RETURNING value`,
+  ).bind(key, now).first();
+  const n = parseInt(row?.value ?? "1", 10);
+  if (n === 1) await background(exec, db.prepare("DELETE FROM kv WHERE key LIKE ? AND key != ?").bind(`rl:${userId}:%`, key).run());
   return n > RATE_LIMIT_PER_MIN;
 }
 
@@ -125,7 +132,7 @@ async function rateLimited(env, userId, now) {
  * 失敗回傳 { status, error }：
  *   503 not_configured｜401 no_login / bad_token / expired｜403 forbidden / not_member（不是本人／不在群組）｜503 member_check_failed｜429 rate_limited
  */
-export async function authenticate(request, env, now = Date.now()) {
+export async function authenticate(request, env, now = Date.now(), exec) {
   if (!appConfigured(env)) return { status: 503, error: "not_configured" };
 
   const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
@@ -138,16 +145,20 @@ export async function authenticate(request, env, now = Date.now()) {
 
   // 授權名單：ALLOWED_CHAT_IDS ∪ 邀請碼加入的聊天室。其他聊天室一律拒絕
   const invited = !familyChats(env).includes(chatId);
-  if (invited && !(await isInvited(env, chatId))) return { status: 403, error: "forbidden" };
+  const [allowed, member] = await Promise.all([invited ? isInvited(env, chatId) : true, checkMember(env, chatId, user, now)]);
+  if (!allowed) return { status: 403, error: "forbidden" };
+  if (member.denied) return member.denied;
+  if (member.name) {
+    await background(exec, env.DB.prepare("INSERT OR IGNORE INTO members (chat_id, user_id, name, updated_at) VALUES (?, ?, ?, ?)")
+      .bind(chatId, user.sub, member.name, now).run());
+  }
+  // 通過身分檢查才計次、讀設定（兩個查詢互不相干，一起問）
+  const [limited, settings] = await Promise.all([rateLimited(env, user.sub, now, exec), chatSettings(env, chatId)]);
+  if (limited) return { status: 429, error: "rate_limited" };
 
-  const denied = await checkMember(env, chatId, user, now);
-  if (denied) return denied;
-  if (await rateLimited(env, user.sub, now)) return { status: 429, error: "rate_limited" };
-
-  return {
-    ctx: { env, chatId, userId: user.sub, now, isDirect: chatId.startsWith("U"), invited, canPush: false, origin: new URL(request.url).origin, tz: await chatTimezone(env, chatId) },
-    user,
-  };
+  const ctx = { env, chatId, userId: user.sub, now, isDirect: chatId.startsWith("U"), invited, canPush: false, origin: new URL(request.url).origin, tz: settings?.timezone || DEFAULT_TZ };
+  if (settings) ctx.currency = settings.currency || null;     // ledger 的 currencyOf 直接用，不用再查一次
+  return { ctx, user };
 }
 
 const MEMBER_CACHE_MS = 5 * 60_000;
@@ -155,24 +166,20 @@ const memberCache = new Map();   // 同一個 isolate 內：確認過是成員�
 export const __clearMemberCacheForTest = () => memberCache.clear();
 
 /**
- * 這個人現在可以用這個聊天室嗎？回傳 null＝可以，否則 { status, error }
+ * 這個人現在可以用這個聊天室嗎？可以＝{}（剛問到名字時 { name }），否則 { denied: { status, error } }
  *   一對一：LINE 帳號要就是聊天室本人
  *   群組／多人聊天室：問 LINE 的成員資料 API（免費）。404＝不是成員（含已退出）；
  *   問不到（網路、5xx、429）先擋下請對方再試，不能因此放行
  */
 async function checkMember(env, chatId, user, now) {
-  if (chatId.startsWith("U")) return chatId === user.sub ? null : { status: 403, error: "not_member" };
+  const deny = (status, error) => ({ denied: { status, error } });
+  if (chatId.startsWith("U")) return chatId === user.sub ? {} : deny(403, "not_member");
   const key = `${chatId}|${user.sub}`;
-  if (memberCache.get(key) > now) return null;
+  if (memberCache.get(key) > now) return {};
   const profile = await memberProfile(env, chatId, user.sub);
-  if (profile.status === 404) return { status: 403, error: "not_member" };
-  if (profile.status !== 200) return { status: 503, error: "member_check_failed" };
+  if (profile.status === 404) return deny(403, "not_member");
+  if (profile.status !== 200) return deny(503, "member_check_failed");
   if (memberCache.size > 500) memberCache.clear();
   memberCache.set(key, now + MEMBER_CACHE_MS);
-  const name = profile.name ?? user.name;
-  if (name) {
-    await env.DB.prepare("INSERT OR IGNORE INTO members (chat_id, user_id, name, updated_at) VALUES (?, ?, ?, ?)")
-      .bind(chatId, user.sub, name, now).run();
-  }
-  return null;
+  return { name: profile.name ?? user.name };
 }
