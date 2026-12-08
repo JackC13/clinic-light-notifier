@@ -4,6 +4,7 @@
 //     PHOTO_RETENTION_DAYS        照片保留幾天（沒設＝永久保留）
 //     INVITED_PHOTO_DAILY_LIMIT   受邀聊天室每天最多存幾張（預設 10；家人聊天室只受每天 30 張的限制）
 
+import { saveImage, dropImages } from "./storage.js";
 import { textMsg, quickPostback, quickText, quickUri, quickDatetime, quickCamera, quickCameraRoll, getContent, imageMsg } from "./line.js";
 import { dateOpts, parsePickedDate } from "./picker.js";
 import { dayIn, dayStartIn, parseZone, zoneName, zoneNote } from "./tz.js";
@@ -366,8 +367,8 @@ export async function dayPhotoOnImage(cmd, ctx) {
     // 沒有預覽圖就用原圖
   }
   const key = crypto.randomUUID().replace(/-/g, "");
-  await ctx.env.IMAGES.put(`img:${key}`, orig.body, { metadata: { type: orig.type } });
-  await ctx.env.IMAGES.put(`img:${key}_p`, prev.body, { metadata: { type: prev.type } });
+  const refused = await saveImage(ctx, key, orig, prev);
+  if (refused) return `📷 ${refused}`;
 
   const ins = await insertPhotoRow(ctx, p.day, key);
   if (ins.full) return full;
@@ -381,10 +382,7 @@ export async function dayPhotoOnImage(cmd, ctx) {
   ]);
 }
 
-export async function deleteKeys(env, keys) {
-  if (!env.IMAGES) return;
-  await Promise.allSettled(keys.flatMap((k) => [env.IMAGES.delete(`img:${k}`), env.IMAGES.delete(`img:${k}_p`)]));
-}
+export const deleteKeys = dropImages;
 
 export async function findPhoto(ctx, day, n) {
   return ctx.env.DB.prepare("SELECT * FROM day_photos WHERE chat_id = ? AND day = ? AND seq = ?").bind(ctx.chatId, day, n).first();

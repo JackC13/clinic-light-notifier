@@ -879,3 +879,12 @@ test("picker: 記事「⏰ 設提醒」與帶日期記事的「⏰ 改時間」"
   assert.equal(rows(env, "SELECT due_at FROM reminders WHERE note_ids = '2'")[0].due_at, Date.parse("2026-12-08T07:00:00+08:00"));
   assert.equal(rows(env, "SELECT * FROM reminders").length, 2);
 });
+
+test("photos: 照片空間滿了，聊天室傳的照片不存、回中文說明", async (t) => {
+  const env = makeEnv({ PHOTO_STORAGE_LIMIT_MB: "0" });
+  await say(t, env, "照片");
+  const [out] = await sendEvents(t, env, [{ image: 1 }]);
+  assert.match(out.messages[0].text, /照片空間快滿了/);
+  assert.equal(env.IMAGES.m.size, 0);
+  assert.equal(rows(env, "SELECT * FROM day_photos").length, 0);
+});

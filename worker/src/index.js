@@ -27,7 +27,8 @@ import { insertNumbered, refWhere } from "./seq.js";
 import { appConfigured, appLink } from "./appauth.js";
 import { appHtml } from "./appui.js";
 import { handleAppApi } from "./appapi.js";
-import { MAX_NOTES_PER_CHAT, catOf, noteLabel, noteHist, deleteImages, cleanupNoteUndo } from "./notes.js";
+import { MAX_NOTES_PER_CHAT, MAX_REMINDERS_PER_CHAT, MAX_REMIND_AHEAD, catOf, noteLabel, noteHist, deleteImages, cleanupNoteUndo } from "./notes.js";
+import { saveImage, measureImages } from "./storage.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
 
 const MAX_ACTIVE_PER_CHAT = 10;
@@ -1239,8 +1240,6 @@ async function aiChat(cmd, ctx) {
 
 // ── 提醒 ──
 
-const MAX_REMINDERS_PER_CHAT = 50;
-const MAX_REMIND_AHEAD = 400 * 86400_000;
 
 async function remind(cmd, ctx) {
   const db = ctx.env.DB;
@@ -1505,8 +1504,8 @@ async function onImage(cmd, ctx) {
     // 沒有預覽圖就用原圖
   }
   const key = crypto.randomUUID().replace(/-/g, "");
-  await ctx.env.IMAGES.put(`img:${key}`, orig.body, { metadata: { type: orig.type } });
-  await ctx.env.IMAGES.put(`img:${key}_p`, prev.body, { metadata: { type: prev.type } });
+  const refused = await saveImage(ctx, key, orig, prev);
+  if (refused) return `📷 ${refused}`;
   if (note.image_key) await deleteImages(ctx.env, [note]);
   await db.prepare("UPDATE notes SET image_key = ? WHERE id = ?").bind(key, note.id).run();
   return textMsg(`📷 已附圖：#${note.num} ${note.text}`, [quickText("🖼 看圖", `看圖 ${note.num}`), quickText("📝 看記事", "記事")]);
@@ -1543,6 +1542,12 @@ async function setLabel(cmd, ctx) {
 // ───────────────────────── 排程 ─────────────────────────
 
 export async function tick(env, now, exec) {
+  await runTick(env, now, exec);
+  // 放最後：盤點舊照片大小不能耽誤提醒和追蹤
+  if (now % 600_000 >= 300_000 && now % 600_000 < 360_000) await measureImages(env, now).catch((e) => console.error("照片大小盤點:", e));
+}
+
+async function runTick(env, now, exec) {
   const cfg = loadConfig(env);
   // 清理失敗不能害到這一分鐘的追蹤和提醒
   const cleanups = [
@@ -1565,6 +1570,9 @@ export async function tick(env, now, exec) {
     ]).catch((e) => console.error("cleanup:", e));
     await cleanupPhotos(env, now).catch((e) => console.error("photo cleanup:", e));
     await cleanupReports(env, now).catch((e) => console.error("reports cleanup:", e));
+    // 回報的去重／次數紀錄過兩天就沒用了；不清的話這張表會一直長大，每分鐘的掃描會吃掉 D1 讀取額度
+    await env.DB.prepare("DELETE FROM kv WHERE key LIKE 'report_%' AND updated_at < ?").bind(now - 2 * 86400_000).run()
+      .catch((e) => console.error("cleanup:", e));
   }
 
   // 每個聊天室這一分鐘要推的東西：訊息、到期提醒（推成功才刪）、追蹤的狀態寫入（推成功才寫）
