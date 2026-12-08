@@ -24,7 +24,7 @@ import {
 import { announcePreview, announceAnswer, isAdmin, ANNOUNCE_TTL } from "./announce.js";
 import { userReport, reportList, reportError, cleanupReports } from "./report.js";
 import { insertNumbered, refWhere } from "./seq.js";
-import { appConfigured, appLink } from "./appauth.js";
+import { appConfigured, appLink, PINNED_TTL_MS } from "./appauth.js";
 import { appHtml } from "./appui.js";
 import { handleAppApi } from "./appapi.js";
 import { MAX_NOTES_PER_CHAT, MAX_REMINDERS_PER_CHAT, MAX_REMIND_AHEAD, catOf, noteLabel, noteHist, deleteImages, cleanupNoteUndo } from "./notes.js";
@@ -215,6 +215,7 @@ async function runCommand(cmd, ctx) {
     ]);
     case "menu": return menuCard(ctx);
     case "app": return appCard(ctx);
+    case "pinCard": return pinCard(ctx);
     case "usage": return `❓ ${cmd.reason}\n\n輸入「說明」看完整用法`;
     case "list": return listReply(ctx);
     case "cancel": return cancel(cmd, ctx);
@@ -744,28 +745,47 @@ async function menuCard(ctx) {
   return { type: "flex", altText: `☰ 選單（追蹤中 ${t.c} 筆、記事 ${n.c} 筆${spent?.n ? `、本月花費 ${spent.text}` : ""}）`, contents: bubble };
 }
 
-/** 「小程式」：開啟記事／記一筆的按鈕（連結 30 天內有效） */
-async function appCard(ctx) {
-  if (!appConfigured(ctx.env)) return "📱 小程式還沒設定好（管理者需要設定 LIFF，做法見 README）。";
-  const [notes, expense, report, photos] = await Promise.all(["notes", "expense", "report", "photos"].map((v) => appLink(ctx.env, ctx.chatId, v, ctx.now)));
+const NOT_CONFIGURED = "📱 小程式還沒設定好（管理者需要設定 LIFF，做法見 README）。";
+const appLinks = (ctx, ttl) => Promise.all(["notes", "expense", "report", "photos"].map((v) => appLink(ctx.env, ctx.chatId, v, ctx.now, ttl)));
+
+/** 小程式入口卡片：四個分頁各一顆按鈕 */
+function appBubble([notes, expense, report, photos], title, text) {
   const button = (label, uri, style) => ({ type: "button", style, height: "sm", color: style === "primary" ? THEME.blue : THEME.blueSoft, action: { type: "uri", label, uri } });
   return {
-    type: "flex", altText: "📱 小程式：記事、記一筆、花費月報、相簿",
-    contents: {
-      type: "bubble", size: "kilo",
-      body: {
-        type: "box", layout: "vertical", spacing: "sm",
-        contents: [
-          { type: "text", text: "📱 小程式", weight: "bold", size: "md", color: THEME.ink },
-          { type: "text", text: "在 LINE 裡打開，記事、記帳、花費月報和照片相簿都更快。連結 30 天內有效，過期再輸入「小程式」。", size: "xs", color: THEME.muted, wrap: true },
-          button("📝 開啟記事", notes, "primary"),
-          button("💰 記一筆", expense, "secondary"),
-          button("📊 花費月報", report, "secondary"),
-          button("📷 相簿", photos, "secondary"),
-        ],
-      },
+    type: "bubble", size: "kilo",
+    body: {
+      type: "box", layout: "vertical", spacing: "sm",
+      contents: [
+        { type: "text", text: title, weight: "bold", size: "md", color: THEME.ink },
+        { type: "text", text, size: "xs", color: THEME.muted, wrap: true },
+        button("📝 開啟記事", notes, "primary"),
+        button("💰 記一筆", expense, "secondary"),
+        button("📊 花費月報", report, "secondary"),
+        button("📷 相簿", photos, "secondary"),
+      ],
     },
   };
+}
+
+/** 「小程式」：開啟記事／記一筆的按鈕（連結 30 天內有效） */
+async function appCard(ctx) {
+  if (!appConfigured(ctx.env)) return NOT_CONFIGURED;
+  const bubble = appBubble(await appLinks(ctx), "📱 小程式", "在 LINE 裡打開，記事、記帳、花費月報和照片相簿都更快。連結 30 天內有效，過期再輸入「小程式」。");
+  return { type: "flex", altText: "📱 小程式：記事、記一筆、花費月報、相簿", contents: bubble };
+}
+
+/**
+ * 「公告卡」：給群組設為公告的小程式入口（群組看不到圖文選單）。連結長效。
+ * 多附一則純文字連結：LINE 不一定讓卡片訊息設為公告，文字訊息一定可以
+ */
+async function pinCard(ctx) {
+  if (!appConfigured(ctx.env)) return NOT_CONFIGURED;
+  const links = await appLinks(ctx, PINNED_TTL_MS);
+  const bubble = appBubble(links, "🏠 家庭小幫手", "📌 長按這張卡片 → 設為公告，之後從公告就能打開。");
+  return [
+    { type: "flex", altText: "🏠 家庭小幫手：記事、記一筆、月報、相簿", contents: bubble },
+    textMsg(`🏠 家庭小幫手（卡片不能設公告的話，長按這則 → 設為公告）\n${links[0]}`),
+  ];
 }
 
 // ───────────────────────── 記事本 / 備註 ─────────────────────────

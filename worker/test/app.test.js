@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/index.js";
 import { parseCommand } from "../src/commands.js";
-import { signChatToken, verifyChatToken, appLink, appConfigured, __clearIdCacheForTest, TOKEN_TTL_MS } from "../src/appauth.js";
+import { signChatToken, verifyChatToken, appLink, appConfigured, __clearIdCacheForTest, __clearMemberCacheForTest, TOKEN_TTL_MS, PINNED_TTL_MS } from "../src/appauth.js";
 import { appHtml } from "../src/appui.js";
 import { storageLimit, storedBytes, measureImages } from "../src/storage.js";
 
@@ -421,6 +421,46 @@ test("「小程式」指令與選單：沒設定時友善提示，選單照舊",
   const menu = await chat(t, env, "選單");
   assert.equal(uris(menu).length, 0);
   assert.doesNotMatch(JSON.stringify(menu), /小程式/);
+});
+
+test("「公告卡」：家庭小幫手卡片＋純文字連結，長效 token 只認這個聊天室，用 reply 不推播", async (t) => {
+  assert.deepEqual(parseCommand("公告卡"), { cmd: "pinCard" });
+  assert.deepEqual(parseCommand("置頂卡"), { cmd: "pinCard" });
+  assert.equal(parseCommand("公告 卡").cmd, "announce");
+  const env = makeEnv();
+  const [card, text, ...rest] = await chat(t, env, "公告卡");
+  assert.equal(rest.length, 0);
+  assert.equal(card.type, "flex");
+  assert.match(JSON.stringify(card), /家庭小幫手[\s\S]*長按[\s\S]*設為公告[\s\S]*📝 開啟記事[\s\S]*💰 記一筆[\s\S]*📊 花費月報[\s\S]*📷 相簿/);
+  const links = uris([card]);
+  assert.deepEqual(links.map((u) => u.searchParams.get("v")), ["notes", "expense", "report", "photos"]);
+  assert.ok(text.text.includes(links[0].href));
+  const later = NOW + 5 * 365 * 86400_000;
+  for (const u of links) assert.deepEqual(await verifyChatToken(env, u.searchParams.get("c"), later), { chatId: FAMILY });
+  assert.deepEqual(await verifyChatToken(env, links[0].searchParams.get("c"), NOW + PINNED_TTL_MS + 2000), { error: "expired" });
+});
+
+test("「公告卡」的長效連結：不是成員一樣打不開；沒設定時友善提示", async (t) => {
+  const env = makeEnv();
+  const [card] = await chat(t, env, "公告卡");
+  const token = uris([card])[0].searchParams.get("c");
+  fakeLine(t);
+  __clearIdCacheForTest();
+  __clearMemberCacheForTest();
+  assert.equal((await call(env, "GET", "notes", { token })).status, 200);
+  t.mock.restoreAll();
+  __clearMemberCacheForTest();
+  t.mock.method(Date, "now", () => NOW);
+  t.mock.method(globalThis, "fetch", async (url) => (String(url).endsWith("/verify")
+    ? new Response(JSON.stringify({ sub: "U9", aud: LOGIN, exp: Math.floor(NOW / 1000) + 3600 }))
+    : new Response("{}", { status: 404 })));
+  __clearIdCacheForTest();
+  const res = await call(env, "GET", "notes", { token, id: "tok-U9" });
+  assert.deepEqual([res.status, res.body.error], [403, "not_member"]);
+  t.mock.restoreAll();
+
+  const off = await chat(t, makeEnv({ LIFF_ID: "" }), "公告卡");
+  assert.match(off[0].text, /還沒設定好/);
 });
 
 // ───────────────────────── 花費月報 ─────────────────────────
