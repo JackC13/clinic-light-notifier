@@ -16,7 +16,7 @@ import {
   addExpense, expDelete, expEdit, monthTotal, totalsText, insertPhotoRow, removePhoto, findPhoto, countDayPhotos,
   invitedPhotoLimit, invitedPhotosLeft,
 } from "./ledger.js";
-import { EXPENSE_CATEGORIES, MAX_CENTS, MAX_PHOTOS_PER_DAY, categorize, expCat, fmtMoney, addDays } from "./expenses.js";
+import { EXPENSE_CATEGORIES, MAX_CENTS, MAX_PHOTOS_PER_DAY, categorize, expCat, fmtMoney, addDays, CURRENCY_LABEL } from "./expenses.js";
 import { getChatName } from "./line.js";
 import { reportError } from "./report.js";
 
@@ -33,8 +33,7 @@ const MAX_UPLOAD_BYTES = MAX_IMAGE_BYTES + MAX_THUMB_BYTES + 64 * 1024;
 const UNDO_MS = 10 * 60_000;           // 刪除花費後可以復原的時間
 const CHAT_NAME_TTL = 86400_000;       // 群組名稱多久向 LINE 重問一次
 
-const CURRENCY_LABEL = { TWD: "台幣", AUD: "澳幣", USD: "美元", JPY: "日圓", EUR: "歐元", GBP: "英鎊", HKD: "港幣", NZD: "紐幣", SGD: "新幣", CNY: "人民幣", KRW: "韓元" };
-const COMMON_CURRENCIES = ["TWD", "AUD", "USD", "JPY"];
+const COMMON_CURRENCIES = ["NZD", "TWD", "AUD", "USD", "JPY"];
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,

@@ -305,7 +305,8 @@ test("app expenses: 記一筆、列出、刪除／撤銷（編號、幣別、歷
 
   const me = await call(env, "GET", "me");
   assert.equal(me.body.defaultCurrency, "AUD");
-  assert.deepEqual(me.body.currencies.map((c) => c.code), ["AUD", "TWD", "USD", "JPY"]);
+  assert.deepEqual(me.body.currencies.map((c) => c.code), ["AUD", "NZD", "TWD", "USD", "JPY"]);
+  assert.equal(me.body.currencies[1].label, "紐幣");
   assert.equal(me.body.chatName, "Hamilton homestead");
   assert.equal(me.body.today, "2026-12-07");
 

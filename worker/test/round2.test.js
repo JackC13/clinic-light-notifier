@@ -201,7 +201,7 @@ test("N9: 改幣別只影響新的帳", async (t) => {
   await say(t, env, "幣別 AUD");
   await say(t, env, "花 50 加油");
   env.DB.raw.prepare("INSERT INTO expenses (chat_id, num, cents, title, category, spent_on, created_at) VALUES (?, 9, 1000, '舊資料', 'other', '2026-12-01', 1)").run(FAMILY);
-  assert.match((await say(t, env, "幣別 TWD")).text, /以前記的維持 AUD/);
+  assert.match((await say(t, env, "幣別 TWD")).text, /以前記的維持 澳幣（AUD）/);
   await say(t, env, "花 30 便當");
   const cur = Object.fromEntries(rows(env, "SELECT title, currency FROM expenses").map((r) => [r.title, r.currency]));
   assert.deepEqual(cur, { 加油: "AUD", 舊資料: "AUD", 便當: "TWD" });

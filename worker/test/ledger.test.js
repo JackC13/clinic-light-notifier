@@ -888,3 +888,32 @@ test("photos: 照片空間滿了，聊天室傳的照片不存、回中文說明
   assert.equal(env.IMAGES.m.size, 0);
   assert.equal(rows(env, "SELECT * FROM day_photos").length, 0);
 });
+
+test("expense: 紐幣的各種寫法，不跟 $、澳幣、新幣搞混", () => {
+  const cur = (t) => { const c = cmd(t); return c?.cmd === "expAdd" ? [c.cents, c.currency, c.title] : c; };
+  for (const amt of ["12.5紐幣", "12.5 紐西蘭幣", "12.5紐元", "12.5紐西蘭元", "12.5NZD", "12.5nzd", "NZD 12.5", "nzd12.5", "NZ$12.5", "nz$12.5", "Nz$ 12.5"]) {
+    assert.deepEqual(cur(`花 ${amt} 咖啡`), [1250, "NZD", "咖啡"], amt);
+  }
+  assert.deepEqual(cur("午餐 NZ$18"), [1800, "NZD", "午餐"]);
+  assert.deepEqual(cur("午餐 18紐元"), [1800, "NZD", "午餐"]);
+  assert.deepEqual(cur("花 $18 午餐"), [1800, null, "午餐"]);
+  assert.deepEqual(cur("花 A$18 午餐"), [1800, "AUD", "午餐"]);
+  assert.deepEqual(cur("花 18新幣 午餐"), [1800, "SGD", "午餐"]);
+  assert.deepEqual(cur("花 18新台幣 午餐"), [1800, "TWD", "午餐"]);
+  for (const t of ["紐幣", "紐西蘭幣", "紐元", "NZD", "nzd", "NZ$", "nz$"]) {
+    assert.deepEqual(cmd(`幣別 ${t}`), { cmd: "currency", code: "NZD" }, t);
+  }
+  assert.deepEqual(cmd("幣別 $"), { cmd: "currency", code: "" });
+  assert.equal(cmd("改花費 2 20紐元").currency, "NZD");
+  assert.equal(cmd("改花費 2 幣別 nz$").currency, "NZD");
+});
+
+test("ledger: 紐幣和澳幣的總額分開算", async (t) => {
+  const env = makeEnv();
+  assert.match((await say(t, env, "幣別 紐元")).text, /幣別設為 紐幣（NZD）.*NZ\$123\.45/);
+  await say(t, env, "午餐 18");
+  await say(t, env, "花 A$7 咖啡");
+  const text = (await say(t, env, "花費")).text;
+  assert.match(text, /NZ\$18｜A\$7/);
+  assert.doesNotMatch(text, /\$25/);
+});

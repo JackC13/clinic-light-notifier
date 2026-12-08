@@ -12,7 +12,7 @@ import { formatWhen } from "./when.js";
 import { memberName, logHistory } from "./history.js";
 import { insertNumbered, refWhere } from "./seq.js";
 import { appLink } from "./appauth.js";
-import { EXPENSE_HELP, MAX_PHOTOS_PER_DAY, expCat, fmtMoney, fmtDay, taipeiDay, addDays } from "./expenses.js";
+import { EXPENSE_HELP, MAX_PHOTOS_PER_DAY, expCat, fmtMoney, fmtDay, taipeiDay, addDays, currencyName } from "./expenses.js";
 
 const PHOTO_TTL = 5 * 60_000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -124,8 +124,8 @@ export async function currencyCmd(cmd, ctx) {
   const db = ctx.env.DB;
   if (cmd.code === undefined) {
     const cur = await currencyOf(ctx);
-    return cur ? `💱 這個聊天室的幣別：${cur}（金額顯示成 ${fmtMoney(12345, cur)}）\n換幣別：幣別 TWD　/　清除：幣別 清除`
-      : "💱 還沒設定幣別，金額只顯示 $（不換算）。\n設定：幣別 AUD　/　幣別 TWD";
+    return cur ? `💱 這個聊天室的幣別：${currencyName(cur)}（金額顯示成 ${fmtMoney(12345, cur)}）\n換幣別：幣別 紐幣　/　幣別 TWD　/　清除：幣別 清除`
+      : "💱 還沒設定幣別，金額只顯示 $（不換算）。\n設定：幣別 紐幣　/　幣別 AUD　/　幣別 TWD";
   }
   // 舊資料沒存幣別的（以前＝跟著聊天室）：換幣別前先固定成原本的幣別
   const old = await currencyOf(ctx);
@@ -135,9 +135,9 @@ export async function currencyCmd(cmd, ctx) {
   await db.prepare("INSERT INTO chat_settings (chat_id, currency) VALUES (?, ?) ON CONFLICT(chat_id) DO UPDATE SET currency = excluded.currency")
     .bind(ctx.chatId, cmd.code || null).run();
   ctx.currency = cmd.code || null;
-  const kept = old ? `以前記的維持 ${old}` : "以前沒標幣別的金額會一起顯示成這個幣別";
-  return cmd.code ? `💱 幣別設為 ${cmd.code}，之後顯示成 ${fmtMoney(12345, cmd.code)}（只影響新記的帳；${old === cmd.code ? "幣別沒有變" : kept}）`
-    : `💱 已清除幣別，之後新記的金額只顯示 $${old ? `（以前記的維持 ${old}）` : ""}`;
+  const kept = old ? `以前記的維持 ${currencyName(old)}` : "以前沒標幣別的金額會一起顯示成這個幣別";
+  return cmd.code ? `💱 幣別設為 ${currencyName(cmd.code)}，之後顯示成 ${fmtMoney(12345, cmd.code)}（只影響新記的帳；${old === cmd.code ? "幣別沒有變" : kept}）`
+    : `💱 已清除幣別，之後新記的金額只顯示 $${old ? `（以前記的維持 ${currencyName(old)}）` : ""}`;
 }
 
 /** 「時區」「時區 雪梨」：提醒、日期、小程式都用這個時區 */
