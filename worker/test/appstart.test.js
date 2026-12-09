@@ -464,3 +464,21 @@ test("送出中：修改記事連點「儲存」只送一次；讀取中「更�
   assert.equal(q.body.find((e) => e.attrs.id === "reload").disabled, false);       // 重畫後是新的按鈕
   assert.equal(q.body.find((e) => e.attrs.id === "updating"), null);
 });
+
+test("提示條：固定在畫面上方（標題列下面、避開瀏海），不在底部；淺色深色都有色票；復原條重畫時不重建", async () => {
+  const html = appHtml(makeEnv());
+  const rule = html.match(/\.toasts\{[^}]*\}/)[0];
+  assert.match(rule, /top:calc\(\d+px \+ env\(safe-area-inset-top/);
+  assert.doesNotMatch(rule, /bottom:/);
+  assert.match(html, /@keyframes toastin\{from\{transform:translateY\(-/);
+  assert.match(html, /prefers-reduced-motion:reduce\)\{\.toast\{animation:none\}/);
+  assert.equal((html.match(/--toast-bg:/g) || []).length, 2);
+
+  const later = [];
+  const p = await open(new Map(), ok("牛奶", "雞蛋"), FAMILY, later);
+  click(byLabel(p, "完成：牛奶"));
+  const first = toastsOf(p)[0];
+  click(byLabel(p, "完成：雞蛋"));
+  assert.equal(toastsOf(p).length, 2);
+  assert.equal(toastsOf(p)[0], first);
+});
