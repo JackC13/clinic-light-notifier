@@ -138,7 +138,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .screen p{color:var(--muted);margin:6px 0}
 .spin{width:30px;height:30px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;margin:24px auto;animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.toast{animation:none}.spin,.btn.busy::before,.link.busy::before,.reload.busy{animation:none}.item{transition:none}.ph:not(.ld),.thumb:not(.ld){animation:none}}
+@media (prefers-reduced-motion:reduce){.toast,.toast i.tspin{animation:none}.spin,.btn.busy::before,.link.busy::before,.reload.busy{animation:none}.item{transition:none}.ph:not(.ld),.thumb:not(.ld){animation:none}}
 .sheet>div{max-height:92vh;overflow:auto}
 .mbar{display:flex;align-items:center;justify-content:space-between;margin:2px 0 10px}
 .mbar b{font-size:17px}
@@ -226,9 +226,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 @keyframes pulse{50%{opacity:.5}}
 .ph:not(.ld),.thumb:not(.ld){animation:pulse 1.2s ease-in-out infinite}
 .lbspin{position:absolute;left:50%;top:50%;margin:-15px 0 0 -15px;border-color:rgba(255,255,255,.3);border-top-color:#fff}
-.updating{flex:none;font-style:normal;font-size:12px;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent-fg)}
-.stalebar{position:fixed;left:12px;right:12px;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:10px 14px}
-.stalebar p{margin:0 0 8px}
+.toast i.tspin{flex:none;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:sp .8s linear infinite;opacity:.85}
 </style>
 </head>
 <body>
@@ -289,11 +287,9 @@ __LOGIC__
   }
   // 讀取中：標題列的「更新中」、↻ 和月份切換在讀取期間停用，避免連點重複讀
   var loading = 0;
-  function pill() { return h("em", { class: "updating", id: "updating", role: "status", text: "更新中" }); }
   function paintLoading() {
-    var on = loading > 0, el = document.getElementById("updating"), reloadBtn = document.getElementById("reload");
-    if (on || stale) { if (!el && reloadBtn && reloadBtn.parentNode) reloadBtn.parentNode.insertBefore(pill(), reloadBtn); }
-    else if (el) el.remove();
+    var on = loading > 0;
+    paintStatus();
     Array.prototype.forEach.call(document.querySelectorAll("[data-loadoff]"), function (el) {
       el.disabled = on || el.hasAttribute("data-edge"); el.classList.toggle("busy", on && el.classList.contains("reload"));
     });
@@ -365,7 +361,7 @@ __LOGIC__
       h("button", { class: "btn wide", onclick: boot, text: "再試一次" }));
   }
   // ── 上次的清單：每個聊天室各存一份在手機上，開啟時先顯示（標「更新中」、不能操作） ──
-  var stale = false, denied = false;
+  var stale = false, denied = false, staleEl = null;
   var CACHE_MAX_AGE = 14 * 86400000;
   function cacheKey() { var c = chatId(); return c ? "cache:" + c : null; }
   function readCache() {
@@ -387,12 +383,13 @@ __LOGIC__
     denied = true;
     try { localStorage.removeItem(cacheKey()); } catch (e) {}
   }
-  function setStale(on) {
+  function setStale(on, ok) {
     stale = on;
     root.inert = on;
     root.classList.toggle("stale", on);
-    var bar = document.getElementById("stalebar");
-    if (bar) bar.remove();
+    if (staleEl) { staleEl.remove(); staleEl = null; }
+    if (!on) { statusDone(ok === true); }
+    else paintStatus();
   }
   function showCached() {
     var c = readCache();
@@ -409,11 +406,10 @@ __LOGIC__
   }
   function staleFailed(e) {
     bootFailed = e.code === "offline";
-    var old = document.getElementById("stalebar");
-    if (old) old.remove();
-    document.body.appendChild(h("div", { class: "stalebar", id: "stalebar", role: "alert" },
-      h("p", { text: "還沒更新成功，這是上次的內容。" + msgOf(e) }),
-      h("button", { class: "btn wide", onclick: boot, text: "再試一次" })));
+    clearTimeout(statusTimer); statusTimer = null;
+    // 停著不會自己消失（畫面還鎖著，一定要讓人能再試）
+    toast("還沒更新成功，這是上次的內容。" + msgOf(e), { label: "再試一次", run: boot }, "err", true);
+    staleEl = document.getElementById("toast");
   }
   // ID token 約一小時過期：重新登入拿新的（用旗標避免無限迴圈）
   function relogin() {
@@ -446,16 +442,43 @@ __LOGIC__
     }
     return box;
   }
-  function toast(msg, action, kind) {
+  function toast(msg, action, kind, sticky) {
     toasts();
     var slot = document.getElementById("toast-slot");
     clearTimeout(toastTimer);
     slot.textContent = "";
+    staleEl = null;
     var err = kind === "err";
-    var el = h("div", { class: "toast" + (err ? " err" : ""), id: "toast", role: err ? "alert" : "status" }, h("span", { text: msg }));
+    var el = h("div", { class: "toast" + (err ? " err" : ""), id: "toast", role: err ? "alert" : "status" }, kind === "info" ? h("i", { class: "tspin", "aria-hidden": "true" }) : null, h("span", { text: msg }));
     if (action) el.appendChild(h("button", { text: action.label, onclick: function () { clearTimeout(toastTimer); el.remove(); action.run(); } }));
     slot.appendChild(el);
-    toastTimer = setTimeout(function () { el.remove(); }, err ? TOAST_ERR_MS : action ? TOAST_ACT_MS : TOAST_MS);
+    if (!sticky) toastTimer = setTimeout(function () { el.remove(); }, err ? TOAST_ERR_MS : action ? TOAST_ACT_MS : TOAST_MS);
+    return el;
+  }
+  // 讀取中：超過 0.3 秒才在上方顯示「更新中…」（很快讀完就不閃一下）；讀完由結果提示條取代。
+  // 同時只會有這一則；提示條位置被別的提示佔著時不搶。
+  var STATUS_DELAY = 300, statusEl = null, statusTimer = null;
+  function statusShown() { return Boolean(statusEl && statusEl.parentNode); }
+  function statusWanted() { return loading > 0 || stale; }
+  function paintStatus() {
+    if (statusWanted()) {
+      if (statusTimer || statusShown()) return;
+      statusTimer = setTimeout(function () {
+        statusTimer = null;
+        var slot = document.getElementById("toast-slot");
+        if (!statusWanted() || (slot && slot.children.length)) return;
+        statusEl = toast("更新中…", null, "info", true);
+      }, STATUS_DELAY);
+    } else {
+      clearTimeout(statusTimer); statusTimer = null;
+    }
+  }
+  // 讀完：若「更新中…」正顯示著，換成結果（成功＝已更新；失敗由呼叫的人顯示）
+  function statusDone(ok) {
+    paintStatus();
+    if (!statusShown()) return;
+    statusEl.remove();
+    if (ok) good("已更新");
   }
   function good(msg, action) { toast(msg, action || null); }
   // 失敗：沒網路就用網路的說明，否則用伺服器說的；伺服器沒說清楚時用 fallback（例如「刪除失敗，請再試一次」）
@@ -573,7 +596,6 @@ __LOGIC__
     }
     mount(h("div", { class: view },
       h("header", { class: "head" }, h("h1", { text: title }), h("small", { text: cfg.chatName }),
-        (stale || loading > 0) ? pill() : null,
         h("button", { class: "reload", id: "reload", "data-loadoff": "1", "aria-label": "重新整理", onclick: reload, text: "↻" })),
       content, extra || null, nav));
     paintLocks(); paintLoading();
@@ -614,10 +636,10 @@ __LOGIC__
     return api("GET", "photos?hide=" + hide + (S.pm ? "&month=" + S.pm : "")).then(function (d) { if (my === fetchSeq) setData(v, d); });
   }
   function load(manual) {
-    var v = view;
+    var v = view, ok = false;
     loading++; paintLoading();
-    var end = function () { loading = Math.max(0, loading - 1); paintLoading(); };
-    return fetchView().then(function () { if (view !== v) return; S.failed = null; render(); if (manual) toast("已更新", null); })
+    var end = function () { loading = Math.max(0, loading - 1); if (loading > 0) paintLoading(); else statusDone(ok); paintLoading(); };
+    return fetchView().then(function () { if (view !== v) return; ok = true; S.failed = null; render(); if (manual) good("已更新"); })
       .catch(function (e) { loadFailed(v, e); })
       .then(end, function (e) { end(); throw e; });
   }
@@ -625,7 +647,8 @@ __LOGIC__
     if (ERR[e.code] || e.code === "no_login") return fatal(e);
     if (view !== v) return;
     S.failed = { view: v, message: msgOf(e), offline: e.code === "offline" };
-    if (editing()) toast(S.failed.message, null); else keepScroll(render);
+    if (editing() || statusShown()) fail(e, null, function () { load(true); }); else keepScroll(render);
+    if (!editing()) keepScroll(render);
   }
   // 網路回來、或錯誤畫面停著時自動再試
   var bootFailed = false;
@@ -1355,7 +1378,7 @@ __LOGIC__
       var fresh = res.data;
       if (!fresh && stale) return staleFailed(new Error("清單讀取失敗，請稍後再試"));
       if (stale) F = { amount: "", currency: null, title: "", category: "", date: "" };    // 表單預設值改用新的日期、幣別
-      setStale(false);
+      setStale(false, true);
       cfg = res.me; cfg.loadedAt = Date.now();
       if (!fresh) { render(); return load(); }
       setData(view, fresh);
