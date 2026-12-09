@@ -117,9 +117,11 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .sheet{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.4);display:flex;align-items:flex-end}
 .sheet>div{width:100%;max-width:560px;margin:0 auto;background:var(--card);border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:12px}
 .sheet h2{margin:0;font-size:17px}
-.toasts{position:fixed;left:0;right:0;bottom:calc(140px + var(--kb,0px) + env(safe-area-inset-bottom,0px));z-index:50;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;max-height:45vh;overflow:hidden;justify-content:flex-end}
+.toasts{position:fixed;left:0;right:0;top:calc(58px + env(safe-area-inset-top,0px));z-index:50;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;max-height:45vh;overflow:hidden;justify-content:flex-start}   /* 在標題列（含「更新中」）下面，往下疊 */
 .toast{pointer-events:auto;max-width:calc(100% - 32px);flex:none;
   background:var(--toast-bg);color:var(--toast-fg);border:1px solid var(--toast-line);border-radius:12px;padding:6px 6px 6px 16px;display:flex;align-items:center;gap:6px;box-shadow:var(--shadow);font-size:15px}
+@keyframes toastin{from{transform:translateY(-16px);opacity:0}to{transform:none;opacity:1}}
+.toast{animation:toastin .22s ease-out}
 .toast.err{background:var(--toast-err-bg);border-color:var(--toast-err-line)}
 .toast button{border:0;background:none;color:var(--toast-act);font-weight:700;min-width:48px;min-height:44px;border-radius:8px;flex:none}
 .toast.err button{color:var(--toast-err-act)}
@@ -136,7 +138,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .screen p{color:var(--muted);margin:6px 0}
 .spin{width:30px;height:30px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;margin:24px auto;animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.spin,.btn.busy::before,.link.busy::before,.reload.busy{animation:none}.item{transition:none}.ph:not(.ld),.thumb:not(.ld){animation:none}}
+@media (prefers-reduced-motion:reduce){.toast{animation:none}.spin,.btn.busy::before,.link.busy::before,.reload.busy{animation:none}.item{transition:none}.ph:not(.ld),.thumb:not(.ld){animation:none}}
 .sheet>div{max-height:92vh;overflow:auto}
 .mbar{display:flex;align-items:center;justify-content:space-between;margin:2px 0 10px}
 .mbar b{font-size:17px}
@@ -524,14 +526,17 @@ __LOGIC__
     if (v !== "notes") fetchView().then(function () { if (view !== v) return; S.failed = null; refresh(); })
       .catch(function (e) { loadFailed(v, e); });
   }
+  var undoEls = {};      // 已經在畫面上的復原條留著不重建（不然每次更新都會重播滑入動畫）
   function drawPending() {
     toasts();
-    var box = document.getElementById("pending-toasts");
-    box.textContent = "";
+    var box = document.getElementById("pending-toasts"), next = {};
     pend.waiting().slice(-UNDO_SHOWN).forEach(function (item) {
-      box.appendChild(h("div", { class: "toast", role: "status" }, h("span", { text: KINDS[item.type].done + item.label }),
-        h("button", { text: "復原", "aria-label": "復原：" + item.label, onclick: function () { unlater(item.key); } })));
+      next[item.key] = undoEls[item.key] || h("div", { class: "toast", role: "status" }, h("span", { text: KINDS[item.type].done + item.label }),
+        h("button", { text: "復原", "aria-label": "復原：" + item.label, onclick: function () { unlater(item.key); } }));
     });
+    Object.keys(undoEls).forEach(function (k) { if (!next[k]) undoEls[k].remove(); });
+    Object.keys(next).forEach(function (k) { if (!undoEls[k]) box.appendChild(next[k]); });
+    undoEls = next;
   }
   function prune() {
     if (S.notes) S.notes = S.notes.filter(function (n) { return !gone["note:" + n.id]; });
