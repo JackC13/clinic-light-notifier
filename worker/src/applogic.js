@@ -39,6 +39,35 @@ export const LOGIC = String.raw`
     };
   }
 
+  // 每個動作一把鎖：進行中再按一次直接忽略（不是只靠按鈕變灰）。
+  // run(key, fn)：沒人在跑就執行 fn（回傳 Promise）並回傳它；已經在跑回傳 null。
+  // 成功、失敗（含 fn 當場丟錯）都一定放鎖，所以失敗後可以再按。onChange() 在鎖變動時呼叫（畫面據此更新按鈕）。
+  function createLocks(onChange) {
+    var held = {};
+    function release(key) { delete held[key]; if (onChange) onChange(); }
+    return {
+      run: function (key, fn) {
+        if (held[key]) return null;
+        held[key] = true;
+        var p;
+        try { p = Promise.resolve(fn()); } catch (e) { p = Promise.reject(e); }
+        if (onChange) onChange();
+        return p.then(function (v) { release(key); return v; }, function (e) { release(key); throw e; });
+      },
+      busy: function (key) { return Boolean(held[key]); }
+    };
+  }
+
+  // 請求代號：同一份內容重送（逾時、斷線後按「再試一次」）沿用同一個代號，伺服器就不會建立兩筆；
+  // 內容改了或已經成功（done）就換新的。
+  function createRids(gen) {
+    var last = {};
+    return {
+      get: function (key, sig) { var e = last[key]; if (!e || e.sig !== sig) e = last[key] = { sig: sig, id: gen() }; return e.id; },
+      done: function (key) { delete last[key]; }
+    };
+  }
+
   // 分辨「真的點了」和「捲動／拖曳時碰到」：手指移動超過 10px、按住期間畫面捲動過、
   // 或按下去是為了停住慣性捲動，都不算。沒有 pointerdown 的 click（鍵盤、螢幕報讀）照常。
   function createTapGuard() {

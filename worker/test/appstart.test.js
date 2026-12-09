@@ -140,9 +140,13 @@ class El {
   }
   appendChild(c) { c.parent = this; this.children.push(c); return c; }
   insertBefore(c) { c.parent = this; this.children.unshift(c); return c; }
+  get parentNode() { return this.parent; }
   get firstChild() { return this.children[0] ?? null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((x) => x !== this); }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(type, fn) { (this.on ??= {})[type] = fn; }
   set textContent(v) { this._text = String(v); this.children = []; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
@@ -164,16 +168,25 @@ async function open(store, respond, chat = FAMILY, fireLater) {
     createTextNode: (s) => { const e = new El("#text"); e._text = s; return e; },
     getElementById: (id) => (id === "root" ? root : body.find((e) => e.attrs.id === id)),
     addEventListener() {}, querySelector: () => null,
+    // 只支援 "[attr]" 這種選擇器（頁面用來更新鎖和讀取中的狀態）
+    querySelectorAll: (sel) => {
+      const name = sel.slice(1, -1), out = [];
+      const walk = (e) => { if (name in e.attrs) out.push(e); e.children.forEach(walk); };
+      walk(body);
+      return out;
+    },
   };
   const calls = [];
   const window = {
     liff: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "t", login() {} },
     addEventListener() {}, innerHeight: 800, scrollY: 0, scrollTo() {},
   };
-  const fetch = async (url) => {
+  const sent = [];
+  const fetch = async (url, init) => {
     const path = url.replace("/app/api/", "");
     calls.push(path);
-    const r = respond(path);
+    sent.push({ path, method: init?.method, body: init?.body && typeof init.body === "string" ? JSON.parse(init.body) : null });
+    const r = await respond(path, init);
     if (r === undefined) return new Promise(() => {});
     if (r === "offline") throw new TypeError("offline");
     return { ok: r[0] < 300, status: r[0], json: async () => r[1] };
@@ -187,7 +200,7 @@ async function open(store, respond, chat = FAMILY, fireLater) {
     URLSearchParams, atob, setTimeout: (fn, ms) => (fireLater && ms === 5000 ? (fireLater.push(fn), 0) : setTimeout(fn, ms).unref()), clearTimeout, setInterval: () => 0, console,
   });
   await settle();
-  return { root, body, calls, text: () => root.textContent };
+  return { root, body, calls, sent, text: () => root.textContent };
 }
 const ok = (...texts) => () => [200, { me: ME, data: { notes: noteList(...texts) } }];
 
@@ -325,4 +338,129 @@ test("提示條：完成送出失敗時，記事回來、顯示「完成失敗�
   click(byText(p, "再試一次"));
   assert.match(toastText(p), /已完成：牛奶/);
   assert.equal(toastsOf(p).length, 1);
+});
+
+
+// ───────────── 送出中：鎖、轉圈、不重複送出 ─────────────
+
+/** 手動控制的回應：resolve([status, body]) 才回 */
+const hold = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const posts = (p, path) => p.sent.filter((x) => x.method === "POST" && x.path === path);
+const nav = (p, label) => byText(p, label);
+
+test("送出中：連點「加入」只送一次，按鈕停用顯示「加入中…」；失敗放鎖、可再試且沿用同一個請求代號", async () => {
+  const gate = hold();
+  let n = 0;
+  const p = await openAdd(() => (n++ === 0 ? gate.promise : [201, { notes: [{ id: 9, num: 9, category: "buy", text: "蛋", dueWall: null }] }]), "牛奶");
+  p.body.find((e) => e.attrs.id === "add-input").value = "蛋";
+  const btn = byText(p, "加入");
+  click(btn); click(btn); click(btn);
+  assert.equal(posts(p, "notes").length, 1);
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.textContent, "加入中…");
+  assert.ok(btn.classList.contains("busy"));
+  gate.resolve([500, { error: "server_error", message: "伺服器忙碌，請稍後再試" }]);
+  await settle();
+  assert.equal(btn.disabled, false);                            // 失敗：放鎖
+  assert.equal(btn.textContent, "加入");
+  assert.match(toastText(p), /伺服器忙碌/);
+  click(byText(p, "再試一次")); await settle();
+  assert.equal(posts(p, "notes").length, 2);
+  assert.equal(posts(p, "notes")[1].body.rid, posts(p, "notes")[0].body.rid);      // 同一份內容重送：同一個代號
+  assert.equal(toastText(p), "已記下");
+
+  // 成功之後再加一樣的內容是新的一筆：換新代號
+  p.body.find((e) => e.attrs.id === "add-input").value = "蛋";
+  click(byText(p, "加入")); await settle();
+  assert.equal(posts(p, "notes").length, 3);
+  assert.notEqual(posts(p, "notes")[2].body.rid, posts(p, "notes")[1].body.rid);
+});
+
+test("送出中：記一筆連點只送一次；中途重畫（點幣別、切頁）按鈕仍是停用；成功後解鎖並清空", async () => {
+  const gate = hold();
+  const p = await open(new Map(), (path) => {
+    if (path.startsWith("boot")) return ok("牛奶")();
+    if (path === "expenses") return gate.promise;
+    if (path.startsWith("expenses?")) return [200, { expenses: [], month: null, monthCount: 0 }];
+    return [200, {}];
+  });
+  click(nav(p, "💰記一筆")); await settle();
+  const amount = p.body.find((e) => e.attrs.id === "amount"), title = p.body.find((e) => e.attrs.id === "title");
+  amount.value = "5"; amount.on.input(); title.value = "牛奶"; title.on.input();
+  click(p.body.find((e) => e.attrs.id === "save"));
+  click(p.body.find((e) => e.attrs.id === "save"));
+  title.on.keydown({ key: "Enter" });                          // 按 Enter 也一樣擋
+  assert.equal(posts(p, "expenses").length, 1);
+  assert.equal(p.body.find((e) => e.attrs.id === "save").textContent, "記錄中…");
+  assert.ok(p.body.find((e) => e.attrs["data-lockbox"] === "expense:add").classList.contains("locked"));
+
+  click(byText(p, "$"));                                       // 重畫整個表單
+  const again = p.body.find((e) => e.attrs.id === "save");
+  assert.equal(again.disabled, true);
+  assert.equal(again.textContent, "記錄中…");
+  click(again);
+  assert.equal(posts(p, "expenses").length, 1);
+
+  gate.resolve([201, { id: 3, num: 3, line: "已記 $5" }]);
+  await settle();
+  const done = p.body.find((e) => e.attrs.id === "save");
+  assert.equal(done.disabled, false);
+  assert.equal(done.textContent, "記下來");
+  assert.match(toastText(p), /已記 \$5/);
+});
+
+test("送出中：記一筆失敗要放鎖、顯示失敗提示條；內容沒改再試用同一個代號，改了就換新的", async () => {
+  let n = 0;
+  const p = await open(new Map(), (path) => {
+    if (path.startsWith("boot")) return ok("牛奶")();
+    if (path === "expenses") return n++ < 2 ? "offline" : [201, { id: 3, num: 3, line: "已記" }];
+    if (path.startsWith("expenses?")) return [200, { expenses: [], month: null, monthCount: 0 }];
+    return [200, {}];
+  });
+  click(nav(p, "💰記一筆")); await settle();
+  const fill = (a, t) => { const am = p.body.find((e) => e.attrs.id === "amount"), ti = p.body.find((e) => e.attrs.id === "title"); am.value = a; am.on.input(); ti.value = t; ti.on.input(); };
+  fill("5", "牛奶");
+  click(p.body.find((e) => e.attrs.id === "save")); await settle();
+  assert.ok(toastsOf(p)[0].classList.contains("err"));
+  assert.equal(p.body.find((e) => e.attrs.id === "save").disabled, false);
+  click(byText(p, "再試一次")); await settle();
+  const [a, b] = posts(p, "expenses");
+  assert.equal(a.body.rid, b.body.rid);
+  fill("6", "牛奶");
+  click(p.body.find((e) => e.attrs.id === "save")); await settle();
+  assert.notEqual(posts(p, "expenses")[2].body.rid, a.body.rid);
+  assert.equal(posts(p, "expenses").length, 3);
+});
+
+test("送出中：修改記事連點「儲存」只送一次；讀取中「更新中」標示出現、↻ 停用，讀完恢復", async () => {
+  const gate = hold();
+  const p = await open(new Map(), (path) => {
+    if (path.startsWith("boot")) return ok("牛奶")();
+    if (path === "notes/1") return gate.promise;
+    return [200, {}];
+  });
+  click(p.body.find((e) => e.attrs["aria-label"] === "修改：牛奶"));
+  const input = p.body.find((e) => e.attrs.id === "edit-input");
+  input.value = "鮮奶";
+  const save = byText(p, "儲存");
+  click(save); click(save);
+  assert.equal(p.sent.filter((x) => x.method === "PATCH").length, 1);
+  assert.equal(save.textContent, "儲存中…");
+  gate.resolve([200, { note: { id: 1, num: 1, category: "buy", text: "鮮奶", dueWall: null } }]);
+  await settle();
+  assert.match(p.text(), /鮮奶/);
+  assert.equal(toastText(p), "已儲存");
+
+  // 重新整理：讀取中不能再按 ↻、顯示「更新中」；讀完恢復
+  const slow = hold();
+  const q = await open(new Map(), (path) => (path.startsWith("boot") ? ok("牛奶")() : path === "notes" ? slow.promise : [200, {}]));
+  const reload = q.body.find((e) => e.attrs.id === "reload");
+  click(reload); click(reload);
+  assert.equal(q.calls.filter((c) => c === "notes").length, 1);
+  assert.equal(reload.disabled, true);
+  assert.ok(q.body.find((e) => e.attrs.id === "updating"));
+  slow.resolve([200, { notes: noteList("牛奶") }]);
+  await settle();
+  assert.equal(q.body.find((e) => e.attrs.id === "reload").disabled, false);       // 重畫後是新的按鈕
+  assert.equal(q.body.find((e) => e.attrs.id === "updating"), null);
 });

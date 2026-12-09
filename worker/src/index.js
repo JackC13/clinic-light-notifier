@@ -1576,6 +1576,7 @@ async function runTick(env, now, exec) {
     ["DELETE FROM kv WHERE key LIKE 'announce:%' AND updated_at < ?", now - ANNOUNCE_TTL],
     ["DELETE FROM kv WHERE key LIKE 'ev:%' AND updated_at < ?", now - EVENT_TTL],
     ["DELETE FROM kv WHERE key LIKE 'picked:%' AND updated_at < ?", now - PICK_TTL],
+    ["DELETE FROM kv WHERE key LIKE 'rid:%' AND updated_at < ?", now - 600_000],     // 小程式防重複送出的請求代號
   ];
   await cleanupNoteUndo(env, now).catch((e) => console.error("tick 清理失敗:", e));
   await Promise.allSettled(cleanups.map(async ([sql, arg]) => env.DB.prepare(sql).bind(arg).run()))

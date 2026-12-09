@@ -136,7 +136,7 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .screen p{color:var(--muted);margin:6px 0}
 .spin{width:30px;height:30px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;margin:24px auto;animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.spin{animation:none}.item{transition:none}}
+@media (prefers-reduced-motion:reduce){.spin,.btn.busy::before,.link.busy::before,.reload.busy{animation:none}.item{transition:none}.ph:not(.ld),.thumb:not(.ld){animation:none}}
 .sheet>div{max-height:92vh;overflow:auto}
 .mbar{display:flex;align-items:center;justify-content:space-between;margin:2px 0 10px}
 .mbar b{font-size:17px}
@@ -216,6 +216,14 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .remind input{width:100%;min-height:48px;border:1px solid var(--line);border-radius:10px;background:var(--input);padding:8px 12px}
 .added{font-size:14px;color:var(--accent-fg);min-height:21px;word-break:break-word}
 .stale{pointer-events:none}
+[hidden]{display:none!important}
+.btn.busy::before,.link.busy::before{content:"";display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;margin-right:8px;vertical-align:-2px;animation:sp .8s linear infinite}
+.locked{opacity:.6;pointer-events:none}
+.reload[disabled],.mnav[data-loadoff][disabled]{opacity:.45}
+.reload.busy{animation:sp .8s linear infinite}
+@keyframes pulse{50%{opacity:.5}}
+.ph:not(.ld),.thumb:not(.ld){animation:pulse 1.2s ease-in-out infinite}
+.lbspin{position:absolute;left:50%;top:50%;margin:-15px 0 0 -15px;border-color:rgba(255,255,255,.3);border-top-color:#fff}
 .updating{flex:none;font-style:normal;font-size:12px;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent-fg)}
 .stalebar{position:fixed;left:12px;right:12px;bottom:calc(80px + env(safe-area-inset-bottom,0px));z-index:30;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:10px 14px}
 .stalebar p{margin:0 0 8px}
@@ -252,6 +260,42 @@ __LOGIC__
     else el.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
   }
   function mount(node) { root.textContent = ""; root.appendChild(node); }
+
+  // ── 送出中的鎖 ──
+  // 寫入動作一律走 locks.run(key, fn)：進行中再按直接忽略，成功或失敗都會放鎖（失敗照舊顯示失敗提示條）。
+  // 畫面上的按鈕帶 data-lock＝鎖名稱（進行中就停用、顯示轉圈和「…中」），重畫之後也會依鎖的狀態補回。
+  var locks = createLocks(function () { paintLocks(); });
+  var rids = createRids(function () {
+    try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) {}
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12) + "-" + Math.random().toString(36).slice(2, 12);
+  });
+  function paintLocks() {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-lock]"), function (el) {
+      var on = locks.busy(el.getAttribute("data-lock"));
+      el.disabled = on; el.classList.toggle("busy", on);
+      if (el.hasAttribute("data-label")) el.textContent = on ? el.getAttribute("data-busy") : el.getAttribute("data-label");
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-lockbox]"), function (el) {
+      var on = locks.busy(el.getAttribute("data-lockbox"));
+      el.classList.toggle("locked", on); if (on) el.setAttribute("aria-busy", "true"); else el.removeAttribute("aria-busy");
+    });
+  }
+  function lockBtn(key, cls, label, busy, onclick, extra) {
+    var props = { class: cls, "data-lock": key, "data-label": label, "data-busy": busy, onclick: onclick, text: label };
+    Object.keys(extra || {}).forEach(function (k) { props[k] = extra[k]; });
+    return h("button", props);
+  }
+  // 讀取中：標題列的「更新中」、↻ 和月份切換在讀取期間停用，避免連點重複讀
+  var loading = 0;
+  function pill() { return h("em", { class: "updating", id: "updating", role: "status", text: "更新中" }); }
+  function paintLoading() {
+    var on = loading > 0, el = document.getElementById("updating"), reloadBtn = document.getElementById("reload");
+    if (on || stale) { if (!el && reloadBtn && reloadBtn.parentNode) reloadBtn.parentNode.insertBefore(pill(), reloadBtn); }
+    else if (el) el.remove();
+    Array.prototype.forEach.call(document.querySelectorAll("[data-loadoff]"), function (el) {
+      el.disabled = on || el.hasAttribute("data-edge"); el.classList.toggle("busy", on && el.classList.contains("reload"));
+    });
+  }
   function screen(icon, title, lines, action) {
     mount(h("div", { class: "screen" }, h("b", { text: icon }), h("h2", { text: title }),
       lines.map(function (t) { return h("p", { text: t }); }), action || null));
@@ -466,6 +510,7 @@ __LOGIC__
     }
   });
   function later(type, id, label) {
+    if (pend.has(type + ":" + id)) return;       // 已經在等著送出或送出中
     var item = { key: type + ":" + id, type: type, id: id, label: label, at: Date.now() };
     forget(item.key); save(saved().concat([item]));
     pend.add(item);
@@ -523,9 +568,10 @@ __LOGIC__
     }
     mount(h("div", { class: view },
       h("header", { class: "head" }, h("h1", { text: title }), h("small", { text: cfg.chatName }),
-        stale ? h("em", { class: "updating", role: "status", text: "更新中" }) : null,
-        h("button", { class: "reload", "aria-label": "重新整理", onclick: reload, text: "↻" })),
+        (stale || loading > 0) ? pill() : null,
+        h("button", { class: "reload", id: "reload", "data-loadoff": "1", "aria-label": "重新整理", onclick: reload, text: "↻" })),
       content, extra || null, nav));
+    paintLocks(); paintLoading();
     document.body.className = (view === "expense" ? "expense" : "") + (document.body.classList.contains("kb") ? " kb" : "");
     remember();
   }
@@ -542,7 +588,7 @@ __LOGIC__
     return h("button", { "aria-current": view === v ? "page" : null, onclick: function () { go(v); } }, h("span", { text: icon }), label);
   }
   function go(v) { closeLight(); S.failed = null; view = v; S.sheet = false; sheetEl = null; S.edit = null; S.upload = null; S.editing = null; render(); load(); }
-  function reload() { load(true); if (view === "notes" && S.recentOpen) loadRecent(); }
+  function reload() { if (loading) return; load(true); if (view === "notes" && S.recentOpen) loadRecent(); }
   function render() { if (view === "notes") renderNotes(); else if (view === "report") renderReport(); else if (view === "photos") renderPhotos(); else renderExpense(); }
 
   // 月份切換很快時，舊的回應不要蓋掉新的
@@ -556,7 +602,7 @@ __LOGIC__
   }
   function fetchView() {
     var my = ++fetchSeq, v = view;
-    if (v === "notes") return api("GET", "notes").then(function (d) { setData(v, d); });
+    if (v === "notes") return api("GET", "notes").then(function (d) { if (my === fetchSeq) setData(v, d); });
     var hide = pend.all().filter(function (x) { return x.type === "expense"; }).map(function (x) { return x.id; }).join(",");    // 等著刪的不算進總額
     if (v === "expense") return api("GET", "expenses?hide=" + hide).then(function (d) { if (my === fetchSeq) setData(v, d); });
     if (v === "report") return api("GET", "report?hide=" + hide + (S.rm ? "&month=" + S.rm : "")).then(function (d) { if (my === fetchSeq) setData(v, d); });
@@ -564,8 +610,11 @@ __LOGIC__
   }
   function load(manual) {
     var v = view;
+    loading++; paintLoading();
+    var end = function () { loading = Math.max(0, loading - 1); paintLoading(); };
     return fetchView().then(function () { if (view !== v) return; S.failed = null; render(); if (manual) toast("已更新", null); })
-      .catch(function (e) { loadFailed(v, e); });
+      .catch(function (e) { loadFailed(v, e); })
+      .then(end, function (e) { end(); throw e; });
   }
   function loadFailed(v, e) {
     if (ERR[e.code] || e.code === "no_login") return fatal(e);
@@ -631,8 +680,10 @@ __LOGIC__
       h("button", { class: "txt", "aria-label": "修改：" + n.text, onclick: tap(function () { if (!pend.has(key)) { S.editing = n.id; renderNotes(); } }) },
         h("span", { text: n.text }), meta ? h("small", { text: meta }) : null),
       n.thumb ? h("button", { class: "thumb", "aria-label": "看附圖：" + n.text, onclick: tap(function () { showNoteImage(n); }) },
-        h("img", { src: n.thumb, alt: "附圖", loading: "lazy" })) : null);
+        h("img", { src: n.thumb, alt: "附圖", loading: "lazy", onload: imgLoaded, onerror: imgLoaded })) : null);
   }
+  // 縮圖還沒載入時外框閃動（骨架），載好或失敗就停
+  function imgLoaded(e) { if (e.target.parentNode) e.target.parentNode.classList.add("ld"); }
   function showNoteImage(n) {
     openViewer({ title: n.text, src: n.full, alt: n.text + " 的附圖" });
   }
@@ -682,15 +733,17 @@ __LOGIC__
     if (!S.recent) { box.appendChild(h("div", { class: "spin", role: "status", "aria-label": "載入中" })); return box; }
     if (!S.recent.length) box.appendChild(h("p", { class: "dim", text: "24 小時內沒有完成的記事" }));
     S.recent.forEach(function (n) {
-      var btn = h("button", { class: "link", "aria-label": "放回：" + n.text, text: "放回", onclick: tap(function () {
-        btn.disabled = true;
-        api("POST", "notes/restore", { id: n.id }).then(function () {
-          delete gone["note:" + n.id];
-          S.recent = S.recent.filter(function (x) { return x.id !== n.id; });
-          good("已放回：" + n.text);
-          return load();
-        }).catch(function (e) { btn.disabled = false; loadRecent(); oops(e, function () { btn.click(); }); });
-      }) });
+      function restore() {
+        var p = locks.run("note:restore:" + n.id, function () {
+          return api("POST", "notes/restore", { id: n.id }).then(function () {
+            delete gone["note:" + n.id];
+            S.recent = S.recent.filter(function (x) { return x.id !== n.id; });
+            good("已放回：" + n.text);
+          });
+        });
+        if (p) p.then(function () { return load(); }, function (e) { loadRecent(); oops(e, restore); });
+      }
+      var btn = lockBtn("note:restore:" + n.id, "link", "放回", "放回中…", tap(restore), { "aria-label": "放回：" + n.text });
       box.appendChild(h("div", { class: "item" },
         h("div", null, h("span", { text: catOf(n.category).icon + " " + n.text }), n.who ? h("small", { text: n.who + " 完成" }) : null), btn));
     });
@@ -719,15 +772,18 @@ __LOGIC__
       if (text === n.text && cat === n.category && remindAt === due) { S.editing = null; return renderNotes(); }
       var body = { text: text, category: cat };
       if (remindAt !== due) body.remindAt = remindAt || null;
-      api("PATCH", "notes/" + n.id, body).then(function (d) {
-        S.notes = S.notes.map(function (x) { return x.id === n.id ? d.note : x; });
-        S.editing = null; renderNotes(); good(body.remindAt ? "已設提醒" : body.remindAt === null ? "已取消提醒" : "已儲存");
-      }).catch(function (e) { oops(e, save); });
+      var p = locks.run("note:edit:" + n.id, function () {
+        return api("PATCH", "notes/" + n.id, body).then(function (d) {
+          S.notes = S.notes.map(function (x) { return x.id === n.id ? d.note : x; });
+          S.editing = null; renderNotes(); good(body.remindAt ? "已設提醒" : body.remindAt === null ? "已取消提醒" : "已儲存");
+        });
+      });
+      if (p) p.catch(function (e) { oops(e, save); });
     }
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") save(); if (e.key === "Escape") { S.editing = null; renderNotes(); } });
     return h("div", { class: "editor" }, input, picker, remind,
       h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: function () { S.editing = null; renderNotes(); }, text: "取消" }),
-        h("button", { class: "btn", style: "flex:1", onclick: save, text: "儲存" })));
+        lockBtn("note:edit:" + n.id, "btn", "儲存", "儲存中…", save, { style: "flex:1" })));
   }
 
   // 視窗不關、可以一直加；重畫整頁會讓鍵盤收起來，所以關掉時才重畫清單
@@ -735,11 +791,11 @@ __LOGIC__
   function addSheet() {
     if (sheetEl) return sheetEl;
     var cat = S.tab === "all" ? "buy" : S.tab;
-    var input = h("input", { type: "text", id: "add-input", maxlength: "200", placeholder: "例如：牛奶、雞蛋", "aria-label": "新記事內容", enterkeyhint: "enter" });
-    var picker = h("div");
+    var input = h("input", { type: "text", id: "add-input", maxlength: "200", placeholder: "例如：牛奶、雞蛋", "aria-label": "新記事內容", enterkeyhint: "enter", "data-lockbox": "note:add" });
+    var picker = h("div", { "data-lockbox": "note:add" });
     function drawChips() { picker.textContent = ""; picker.appendChild(chips(cfg.noteCategories, cat, function (k) { cat = k; drawChips(); }, "分類")); }
     drawChips();
-    var remindAt = "", remindBox = h("div");
+    var remindAt = "", remindBox = h("div", { "data-lockbox": "note:add" });
     function drawRemind() {
       remindBox.textContent = "";
       if (!cfg.remindEnabled) return;
@@ -752,7 +808,7 @@ __LOGIC__
     var err = h("div", { class: "err", role: "alert", style: "min-height:0;margin:0" });
     var close = function () { S.sheet = false; sheetEl = null; renderNotes(); };
     var closeBtn = h("button", { class: "btn ghost", onclick: close, text: "取消" });
-    var saving = false, names = [];
+    var names = [];
     function save() {
       input.focus();
       err.textContent = "";
@@ -760,10 +816,12 @@ __LOGIC__
       if (!texts.length) return;
       var long = texts.filter(function (t) { return t.length > cfg.maxNoteLen; })[0];
       if (long) { err.textContent = "「" + long.slice(0, 10) + "…」太長了，每筆最多 " + cfg.maxNoteLen + " 字"; return; }
-      if (saving) return; saving = true;
       var sent = input.value;
-      api("POST", "notes", { category: cat, text: sent, split: true, remindAt: remindAt || undefined }).then(function (d) {
-        saving = false;
+      var payload = { category: cat, text: sent, split: true, remindAt: remindAt || undefined };
+      payload.rid = rids.get("note:add", JSON.stringify(payload));       // 逾時後再試同一份內容：伺服器不會多建一筆
+      var p = locks.run("note:add", function () { return api("POST", "notes", payload).then(function (d) { rids.done("note:add"); return d; }); });
+      if (!p) return;
+      p.then(function (d) {
         S.notes = (S.notes || []).concat(d.notes);
         if (input.value === sent) input.value = "";
         names = names.concat(d.notes.map(function (x) { return x.text; }));
@@ -772,13 +830,13 @@ __LOGIC__
         closeBtn.textContent = "完成";
         remindAt = ""; drawRemind();
         if (!S.sheet) refresh();       // 回應回來前視窗已經關了
-      }).catch(function (e) { saving = false; if (ERR[e.code] || e.code === "no_login") return fatal(e); fail(e, "新增失敗，請再試一次", save); });
+      }, function (e) { if (ERR[e.code] || e.code === "no_login") return fatal(e); fail(e, "新增失敗，請再試一次", save); });
     }
     input.addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.isComposing) save(); });
     sheetEl = h("div", { class: "sheet", onclick: function (e) { if (e.target === sheetEl) close(); } },
       h("div", { role: "dialog", "aria-modal": "true", "aria-label": "新增記事" }, h("h2", { text: "新增記事" }), input,
         h("div", { class: "dim", text: "用「、」隔開可以一次加好幾筆" }), added, err, picker, remindBox,
-        h("div", { class: "row" }, closeBtn, h("button", { class: "btn", style: "flex:1", onmousedown: keepFocus, onclick: save, text: "加入" }))));
+        h("div", { class: "row" }, closeBtn, lockBtn("note:add", "btn", "加入", "加入中…", save, { style: "flex:1", onmousedown: keepFocus }))));
     return sheetEl;
   }
 
@@ -813,34 +871,39 @@ __LOGIC__
     var catSeg = chips(cats, F.category, function (k) { F.category = k; renderExpense(); }, "分類");
     catSeg.className = "catgrid seg";
 
-    var saving = false;
-    var btn = h("button", { class: "btn wide", id: "save", onmousedown: keepFocus, onclick: save, text: "記下來" });
+    var btn = lockBtn("expense:add", "btn wide", "記下來", "記錄中…", save, { id: "save", onmousedown: keepFocus });
     function save() {
       err.textContent = "";
       if (!F.amount || !(parseFloat(F.amount) > 0)) { err.textContent = "請輸入金額"; amount.focus(); return; }
       if (!F.title.trim() && !F.category) { err.textContent = "請輸入內容，或選一個分類"; title.focus(); return; }
-      if (saving) return; saving = true; btn.disabled = true; btn.textContent = "記錄中…";
-      api("POST", "expenses", { amount: F.amount, currency: F.currency, title: F.title, category: F.category || null, date: F.date })
-        .then(function (d) {
+      var payload = { amount: F.amount, currency: F.currency, title: F.title, category: F.category || null, date: F.date };
+      payload.rid = rids.get("expense:add", JSON.stringify(payload));      // 連點、逾時後再試：同一份內容只會記一筆
+      var p = locks.run("expense:add", function () {
+        return api("POST", "expenses", payload).then(function (d) {
+          rids.done("expense:add");
           F.amount = ""; F.title = ""; F.category = ""; F.date = cfg.today;
           good(d.line, { label: "撤銷", run: function () { undoExpense(d.id); } });
-          return load();
-        }).catch(function (e) { saving = false; btn.disabled = false; btn.textContent = "記下來"; err.textContent = ""; oops(e, save); });
+        });
+      });
+      if (!p) return;
+      p.then(function () { return load(); }, function (e) { err.textContent = ""; oops(e, save); });
     }
     title.addEventListener("keydown", function (e) { if (e.key === "Enter") save(); });
 
     var form = h("main", null,
-      h("label", { class: "f", for: "amount", text: "金額" }), h("div", { class: "amount" }, h("span", { text: symbol }), amount),
-      h("label", { class: "f", text: "幣別" }), curSeg,
-      h("label", { class: "f", for: "title", text: "內容" }), title,
-      h("label", { class: "f", text: "分類（沒選會依內容自動分類）" }), catSeg,
-      h("label", { class: "f", for: "date", text: "日期" }), date,
+      h("div", { "data-lockbox": "expense:add" },
+        h("label", { class: "f", for: "amount", text: "金額" }), h("div", { class: "amount" }, h("span", { text: symbol }), amount),
+        h("label", { class: "f", text: "幣別" }), curSeg,
+        h("label", { class: "f", for: "title", text: "內容" }), title,
+        h("label", { class: "f", text: "分類（沒選會依內容自動分類）" }), catSeg,
+        h("label", { class: "f", for: "date", text: "日期" }), date),
       recent());
     frame("記一筆", form, h("div", { class: "savebar" }, h("div", null, err, btn)));
   }
 
   function undoExpense(id) {
-    api("DELETE", "expenses/" + id + "?undo=1").then(function () { good("已撤銷"); return load(); }).catch(function (e) { oops(e, function () { undoExpense(id); }); });
+    var p = locks.run("expense:undo:" + id, function () { toast("撤銷中…", null); return api("DELETE", "expenses/" + id + "?undo=1"); });
+    if (p) p.then(function () { good("已撤銷"); return load(); }, function (e) { oops(e, function () { undoExpense(id); }); });
   }
 
   function recent() {
@@ -889,9 +952,9 @@ __LOGIC__
   function monthBar(month, earliest, onPick) {
     var cur = cfg.today.slice(0, 7);
     return h("div", { class: "mbar" },
-      h("button", { class: "mnav", "aria-label": "上個月", disabled: month <= earliest, onclick: function () { onPick(shiftMonth(month, -1)); }, text: "‹" }),
+      h("button", { class: "mnav", "data-loadoff": "1", "data-edge": month <= earliest ? "1" : null, "aria-label": "上個月", disabled: month <= earliest, onclick: function () { onPick(shiftMonth(month, -1)); }, text: "‹" }),
       h("b", { text: monthText(month), "aria-live": "polite" }),
-      h("button", { class: "mnav", "aria-label": "下個月", disabled: month >= cur, onclick: function () { onPick(shiftMonth(month, 1)); }, text: "›" }));
+      h("button", { class: "mnav", "data-loadoff": "1", "data-edge": month >= cur ? "1" : null, "aria-label": "下個月", disabled: month >= cur, onclick: function () { onPick(shiftMonth(month, 1)); }, text: "›" }));
   }
 
   function renderReport() {
@@ -1042,7 +1105,7 @@ __LOGIC__
     }
     draw();
     var close = function () { S.edit = null; renderReport(); };
-    var busy = false;
+    var lockKey = "expense:edit:" + x.id;
     function save() {
       err.textContent = "";
       if (!f.amount || !(parseFloat(f.amount) > 0)) { err.textContent = "請輸入金額"; amount.focus(); return; }
@@ -1054,12 +1117,11 @@ __LOGIC__
       if (f.date !== x.date) body.date = f.date;
       if (f.currency !== x.currency) body.currency = f.currency;
       if (!Object.keys(body).length) return close();
-      if (busy) return; busy = true;
-      api("PATCH", "expenses/" + x.id, body).then(function () { S.edit = null; good("已儲存"); return load(); })
-        .catch(function (e) { busy = false; err.textContent = ""; oops(e, save); });
+      var p = locks.run(lockKey, function () { return api("PATCH", "expenses/" + x.id, body).then(function () { S.edit = null; good("已儲存"); }); });
+      if (p) p.then(function () { return load(); }, function (e) { err.textContent = ""; oops(e, save); });
     }
     function del() {
-      if (busy) return;
+      if (locks.busy(lockKey)) return;
       S.edit = null;
       later("expense", x.id, x.title);
     }
@@ -1072,8 +1134,8 @@ __LOGIC__
         h("label", { class: "f", text: "分類" }), catBox,
         h("label", { class: "f", text: "日期" }), date,
         err,
-        h("div", { class: "row" }, h("button", { class: "btn danger", onclick: del, text: "🗑 刪除" }), h("button", { class: "btn ghost", onclick: close, text: "取消" }),
-          h("button", { class: "btn", style: "flex:1", onclick: save, text: "儲存" }))));
+        h("div", { class: "row" }, h("button", { class: "btn danger", "data-lock": lockKey, onclick: del, text: "🗑 刪除" }), h("button", { class: "btn ghost", onclick: close, text: "取消" }),
+          lockBtn(lockKey, "btn", "儲存", "儲存中…", save, { style: "flex:1" }))));
     return el;
   }
 
@@ -1096,7 +1158,7 @@ __LOGIC__
         h("button", { "aria-label": "加照片到 " + dayText(day.day), onclick: function () { S.upload = day.day; renderPhotos(); }, text: "＋" })));
       main.appendChild(h("div", { class: "grid3" }, day.photos.map(function (p) {
         return h("button", { class: "ph" + (pend.has("photo:" + p.id) ? " gone" : ""), "aria-label": "第 " + p.seq + " 張" + (p.caption ? "：" + p.caption : ""), onclick: tap(function () { if (!pend.has("photo:" + p.id)) showLight(p.day, p.seq); }) },
-          h("img", { src: p.thumb, alt: p.caption || ("第 " + p.seq + " 張"), loading: "lazy" }),
+          h("img", { src: p.thumb, alt: p.caption || ("第 " + p.seq + " 張"), loading: "lazy", onload: imgLoaded, onerror: imgLoaded }),
           h("span", { text: "#" + p.seq }),
           h("em", { class: p.caption ? "" : "none", text: p.caption || "＋ 加備註" }));
       })));
@@ -1132,16 +1194,20 @@ __LOGIC__
           h("button", { class: "btn dangerfill", style: "flex:1", onclick: remove, text: "確定刪除" })));
         return;
       }
-      info.appendChild(h("div", { class: "row" }, input, h("button", { class: "btn", onclick: saveCaption, text: "儲存" })));
+      info.appendChild(h("div", { class: "row" }, input, lockBtn("photo:caption:" + p.id, "btn", "儲存", "儲存中…", saveCaption)));
+      paintLocks();
       info.appendChild(h("button", { class: "btn danger", onclick: function () { drawInfo(true); }, text: "🗑 刪除這張" }));
     }
     function saveCaption() {
       var text = input.value.trim();
       if (text === p.caption) return toast("沒有變更", null);
       (function send() {
-        api("PATCH", "photos/" + p.id, { caption: text }).then(function (r) {
-          p.caption = r.photo.caption; good(text ? "已存備註" : "已清除備註"); keepScroll(renderPhotos);
-        }).catch(function (e) { closeLight(); oops(e, send); });
+        var q = locks.run("photo:caption:" + p.id, function () {
+          return api("PATCH", "photos/" + p.id, { caption: text }).then(function (r) {
+            p.caption = r.photo.caption; good(text ? "已存備註" : "已清除備註"); keepScroll(renderPhotos);
+          });
+        });
+        if (q) q.catch(function (e) { closeLight(); oops(e, send); });
       })();
     }
     function remove() {
@@ -1156,15 +1222,17 @@ __LOGIC__
   // o: title, src, alt；相簿另外有 info（下方面板）、nav(delta)、first、last
   function openViewer(o) {
     closeLight();
+    var spin = h("div", { class: "spin lbspin", role: "status", "aria-label": "載入中" });
     var el = h("div", { class: "lb", id: "lb", role: "dialog", "aria-modal": "true", "aria-label": "照片" },
       h("div", { class: "lb-top" }, h("button", { "aria-label": "關閉", onclick: function () { closeLight(); refresh(); }, text: "✕" }),
         h("span", { text: o.title }), h("span", { style: "flex:0 0 48px" })),
-      h("div", { class: "lb-img" }, h("img", { src: o.src, alt: o.alt }),
+      h("div", { class: "lb-img" }, spin, h("img", { src: o.src, alt: o.alt, onload: function () { spin.remove(); }, onerror: function () { spin.remove(); } }),
         o.nav ? [h("button", { class: "lb-nav", style: "left:6px", "aria-label": "上一張", disabled: o.first, onclick: function () { o.nav(-1); }, text: "‹" }),
           h("button", { class: "lb-nav", style: "right:6px", "aria-label": "下一張", disabled: o.last, onclick: function () { o.nav(1); }, text: "›" })] : null),
       o.info || null);
     document.body.appendChild(el);
     document.body.style.overflow = "hidden";
+    paintLocks();
   }
 
   // 圖片縮到比較小再上傳（手機照片動輒好幾 MB）：大圖最長邊 1600、縮圖 360
@@ -1196,17 +1264,17 @@ __LOGIC__
   }
 
   function uploadSheet(day0) {
-    var day = day0, files = [], busy = false, stale = false;
+    var day = day0, files = [], stale = false, KEY = "photo:upload";
     var err = h("div", { class: "err", role: "alert" });
     var info = h("div", { class: "dim", text: "還沒選照片" });
     var file = h("input", { type: "file", accept: "image/*", multiple: true, "aria-label": "選照片" });
     var date = h("input", { type: "date", max: cfg.today, "aria-label": "存到哪一天" });
     date.value = day;
     date.addEventListener("change", function () { day = date.value || day; });
-    var go = h("button", { class: "btn", style: "flex:1", onclick: start, text: "上傳" });
-    var cancel = h("button", { class: "btn ghost", onclick: close, text: "取消" });
+    var go = lockBtn(KEY, "btn", "上傳", "上傳中…", start, { style: "flex:1" });
+    var cancel = h("button", { class: "btn ghost", "data-lock": KEY, onclick: close, text: "取消" });
     function close() {
-      if (busy) return;
+      if (locks.busy(KEY)) return;
       S.upload = null;
       if (stale) { S.photos = null; render(); load(); } else renderPhotos();
     }
@@ -1218,19 +1286,24 @@ __LOGIC__
       err.textContent = "";
       if (!files.length) { err.textContent = "請先選照片"; return; }
       if (!day) { err.textContent = "請選日期"; return; }
-      if (busy) return; busy = true; go.disabled = true; cancel.disabled = true;
       var i = 0, ok = 0;
-      (function next() {
-        if (i >= files.length) return done(null);
-        info.textContent = "上傳中 " + (i + 1) + "／" + files.length + "…";
-        prepareUpload(files[i]).then(function (fd) { return api("POST", "photos?day=" + encodeURIComponent(day), fd); })
-          .then(function () { ok++; i++; next(); }).catch(done);
-      })();
+      // 每張照片各用一個請求代號：逾時後再試，伺服器已經收到的那張不會再存一次
+      var p = locks.run(KEY, function () {
+        return new Promise(function (resolve, reject) {
+          (function next() {
+            if (i >= files.length) return resolve();
+            info.textContent = "上傳中 " + (i + 1) + "／" + files.length + "…";
+            var f = files[i], rk = "photo:" + f.name + "|" + f.size + "|" + f.lastModified;
+            prepareUpload(f).then(function (fd) { return api("POST", "photos?day=" + encodeURIComponent(day) + "&rid=" + rids.get(rk, day), fd); })
+              .then(function () { rids.done(rk); ok++; i++; next(); }).catch(reject);
+          })();
+        });
+      });
+      if (!p) return;
+      p.then(function () { done(null); }, done);
       function done(e) {
-        busy = false;
         if (ok) { S.pm = day.slice(0, 7); }
         if (!e) { S.upload = null; S.scrollDay = day; S.photos = null; render(); load().then(function () { toast("已加入 " + ok + " 張照片", null); }); return; }
-        go.disabled = false; cancel.disabled = false;
         files = files.slice(i); info.textContent = files.length ? "還有 " + files.length + " 張沒上傳" : "";
         err.textContent = ERR[e.code] ? "" : (ok ? "已加入 " + ok + " 張；" : "") + msgOf(e);
         if (ok) stale = true;       // 先不重畫（會清掉選好的照片），關掉視窗時再更新

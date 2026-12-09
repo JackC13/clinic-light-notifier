@@ -33,6 +33,8 @@ const MAX_UPLOAD_BYTES = MAX_IMAGE_BYTES + MAX_THUMB_BYTES + 64 * 1024;
 const UNDO_MS = 10 * 60_000;           // 刪除花費後可以復原的時間
 const CHAT_NAME_TTL = 86400_000;       // 群組名稱多久向 LINE 重問一次
 
+const RID_TTL = 120_000;               // 同一個請求代號 2 分鐘內不會重複建立
+
 const COMMON_CURRENCIES = ["NZD", "TWD", "AUD", "USD", "JPY"];
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
@@ -606,6 +608,50 @@ async function uploadPhoto(ctx, request, url) {
   return { photo: photoView(row, await nameMap(ctx, [row.user_id])), invitedLeft: await invitedPhotosLeft(ctx) };
 }
 
+// ───────────────────────── 防重複送出 ─────────────────────────
+
+/**
+ * 畫面每次「新增」都帶一個請求代號（rid）；網路慢、連點、逾時後再試時，同一個代號只會建立一次，
+ * 重複的請求直接拿到第一次的結果（不會再多一筆）。只用 kv 一列、2 分鐘後過期（排程順便清掉），
+ * 沒帶 rid 的舊畫面照舊。內容不同（fp 不一樣）的請求不算重複。
+ * 失敗（丟錯）就放掉，讓使用者可以再試。
+ */
+async function dedupe(ctx, rid, fp, run, status = 200) {
+  // run 可以直接回 Response（例如 413）：原樣送出、不記錄
+  const send = (r) => (r instanceof Response ? r : json(r, status));
+  if (typeof rid !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(rid)) return send(await run());
+  const db = ctx.env.DB, key = `rid:${ctx.chatId}:${ctx.userId}:${rid}`;
+  await db.prepare("DELETE FROM kv WHERE key = ? AND updated_at < ?").bind(key, ctx.now - RID_TTL).run();
+  const claim = await db.prepare("INSERT OR IGNORE INTO kv (key, value, updated_at) VALUES (?, ?, ?)")
+    .bind(key, JSON.stringify({ fp, s: 0 }), ctx.now).run();
+  if (!claim.meta.changes) {
+    const prev = await db.prepare("SELECT value FROM kv WHERE key = ?").bind(key).first();
+    const v = prev ? JSON.parse(prev.value) : null;
+    if (v && v.fp === fp) {
+      return v.s ? json(v.b, v.s) : fail(409, "in_progress", "上一次的送出還在處理，請稍後再看一下有沒有存到");
+    }
+    return send(await run());       // 同代號但內容不同：當成新的，不記錄
+  }
+  try {
+    const data = await run();
+    if (data instanceof Response) { await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run(); return data; }
+    await db.prepare("UPDATE kv SET value = ? WHERE key = ?").bind(JSON.stringify({ fp, s: status, b: data }), key).run();
+    return json(data, status);
+  } catch (e) {
+    await db.prepare("DELETE FROM kv WHERE key = ?").bind(key).run().catch(() => {});
+    throw e;
+  }
+}
+
+async function fingerprint(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const bodyDedupe = async (ctx, body, run, status) => {
+  const { rid, ...rest } = body;
+  return dedupe(ctx, rid, await fingerprint(JSON.stringify(rest)), () => run(rest), status);
+};
+
 // ───────────────────────── 路由 ─────────────────────────
 
 // 開啟時一次拿 me 和第一個畫面的資料。清單讀失敗時 data 給 null，頁面再照一般方式重抓、顯示錯誤
@@ -646,7 +692,7 @@ export async function handleAppApi(request, env, exec) {
     if (method === "GET" && path === "notes") return json(await listNotes(ctx));
     const gone = () => fail(404, "not_found", "這筆已經不在了");
     if (method === "GET" && path === "notes/recent") return json(await recentNotes(ctx));
-    if (method === "POST" && path === "notes") return json(await addNote(ctx, await readBody(request)), 201);
+    if (method === "POST" && path === "notes") return await bodyDedupe(ctx, await readBody(request), (b) => addNote(ctx, b), 201);
     if (method === "POST" && path === "notes/restore") return json(await restoreNote(ctx, await readBody(request)), 201);
     if ((m = path.match(/^notes\/(\d+)\/done$/)) && method === "POST") {
       const r = await doneNote(ctx, Number(m[1]));
@@ -664,8 +710,8 @@ export async function handleAppApi(request, env, exec) {
     if (method === "GET" && path === "report") return json(await monthReport(ctx, url.searchParams.get("month"), url.searchParams.get("hide")));
     if (method === "GET" && path === "photos") return json(await listPhotos(ctx, url.searchParams.get("month"), url.searchParams.get("hide")));
     if (method === "POST" && path === "photos") {
-      const r = await uploadPhoto(ctx, request, url);
-      return r instanceof Response ? r : json(r, 201);
+      // 上傳以 ?rid= 防重複（內容太大不比對，同代號就視為同一張）
+      return await dedupe(ctx, url.searchParams.get("rid"), "photo", () => uploadPhoto(ctx, request, url), 201);
     }
     if ((m = path.match(/^photos\/(\d+)$/)) && (method === "PATCH" || method === "DELETE")) {
       const r = method === "PATCH" ? await patchPhoto(ctx, Number(m[1]), await readBody(request)) : await deletePhoto(ctx, Number(m[1]));
@@ -680,7 +726,7 @@ export async function handleAppApi(request, env, exec) {
       return json(await deleteExpense(ctx, id));
     }
     if (method === "GET" && path === "expenses") return json(await listExpenses(ctx, url.searchParams.get("hide")));
-    if (method === "POST" && path === "expenses") return json(await createExpense(ctx, await readBody(request)), 201);
+    if (method === "POST" && path === "expenses") return await bodyDedupe(ctx, await readBody(request), (b) => createExpense(ctx, b), 201);
   } catch (e) {
     if (e instanceof BadRequest) return fail(400, "bad_request", e.message);
     console.error("app api 失敗:", path, e);
