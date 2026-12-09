@@ -1000,3 +1000,86 @@ test("app: 等著刪除的花費（hide）不算進月報、本月總額和相�
   assert.equal((await get("report?hide=1);DROP TABLE expenses;--")).count, 2);
   assert.equal(rows(env, "SELECT * FROM expenses").length, 2);           // hide 不會刪任何東西
 });
+
+
+test("app 防重複：同一個 rid 重送只建立一次（記一筆、記事、照片），失敗不佔位，內容不同就是新的", async (t) => {
+  fakeLine(t);
+  __clearIdCacheForTest();
+  const env = makeEnv();
+  const rid = "req-12345678";
+
+  const a = await call(env, "POST", "expenses", { body: { amount: "5", title: "牛奶", rid } });
+  const b = await call(env, "POST", "expenses", { body: { amount: "5", title: "牛奶", rid } });
+  assert.equal(a.status, 201);
+  assert.deepEqual(b, a);                                                // 重送拿到第一次的結果
+  assert.equal(rows(env, "SELECT * FROM expenses").length, 1);
+  assert.equal(rows(env, "SELECT * FROM history WHERE kind = 'expense'").length, 1);
+
+  // 同代號但內容不同：不算重複
+  const c = await call(env, "POST", "expenses", { body: { amount: "6", title: "牛奶", rid } });
+  assert.equal(c.status, 201);
+  assert.notEqual(c.body.id, a.body.id);
+  // 沒帶 rid（舊畫面）：照舊每次都建立
+  await call(env, "POST", "expenses", { body: { amount: "5", title: "牛奶" } });
+  await call(env, "POST", "expenses", { body: { amount: "5", title: "牛奶" } });
+  assert.equal(rows(env, "SELECT * FROM expenses").length, 4);
+  // 代號格式不對就當作沒帶
+  await call(env, "POST", "expenses", { body: { amount: "5", title: "牛奶", rid: "x" } });
+  await call(env, "POST", "expenses", { body: { amount: "5", title: "牛奶", rid: "x" } });
+  assert.equal(rows(env, "SELECT * FROM expenses").length, 6);
+
+  // 失敗（驗證不過）不會佔住代號：改正後同一個代號可以成功
+  const bad = await call(env, "POST", "notes", { body: { text: "   ", rid: "note-1234567" } });
+  assert.equal(bad.status, 400);
+  const ok1 = await call(env, "POST", "notes", { body: { text: "   ", category: "buy", rid: "note-1234567" } });
+  assert.equal(ok1.status, 400);
+  const n1 = await call(env, "POST", "notes", { body: { text: "牛奶、雞蛋", split: true, rid: "note-1234567" } });
+  const n2 = await call(env, "POST", "notes", { body: { text: "牛奶、雞蛋", split: true, rid: "note-1234567" } });
+  assert.equal(n1.status, 201);
+  assert.deepEqual(n2, n1);
+  assert.equal(rows(env, "SELECT * FROM notes").length, 2);
+
+  // 別的使用者、別的聊天室同代號互不影響
+  const other = await call(env, "POST", "expenses", { id: "tok-U2", body: { amount: "5", title: "牛奶", rid } });
+  assert.notEqual(other.body.id, a.body.id);
+
+  // 還在處理中（沒有結果的佔位）：回 409，不重複建立；過 2 分鐘就視為沒有
+  env.DB.raw.prepare("INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)").run(`rid:${FAMILY}:U1:busy-12345`, JSON.stringify({ fp: "x", s: 0 }), NOW);
+  const fp = (await (async () => { const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ amount: "7", title: "咖啡" }))); return [...new Uint8Array(d).slice(0, 8)].map((x) => x.toString(16).padStart(2, "0")).join(""); })());
+  env.DB.raw.prepare("UPDATE kv SET value = ? WHERE key = ?").run(JSON.stringify({ fp, s: 0 }), `rid:${FAMILY}:U1:busy-12345`);
+  const before = rows(env, "SELECT * FROM expenses").length;
+  const busy = await call(env, "POST", "expenses", { body: { amount: "7", title: "咖啡", rid: "busy-12345" } });
+  assert.equal(busy.status, 409);
+  assert.equal(rows(env, "SELECT * FROM expenses").length, before);
+  env.DB.raw.prepare("UPDATE kv SET updated_at = ? WHERE key LIKE 'rid:%busy-12345'").run(NOW - 130_000);
+  const after = await call(env, "POST", "expenses", { body: { amount: "7", title: "咖啡", rid: "busy-12345" } });
+  assert.equal(after.status, 201);
+});
+
+test("app 防重複：照片上傳用 ?rid=，同一張重送只存一次；被拒絕的不佔位", async (t) => {
+  fakeLine(t);
+  __clearIdCacheForTest();
+  const env = makeEnv();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const upload = async (rid, bytes = png) => {
+    const fd = new FormData();
+    fd.append("image", new Blob([bytes], { type: "image/png" }), "a.png");
+    const res = await worker.fetch(new Request(`https://x/app/api/photos?day=2026-12-07&rid=${rid}`, {
+      method: "POST", headers: { Authorization: "Bearer tok-U1", "X-Chat-Token": await signChatToken(env, FAMILY, NOW) }, body: fd,
+    }), env, { waitUntil: () => {} });
+    return { status: res.status, body: await res.json() };
+  };
+  const a = await upload("photo-1234567");
+  const b = await upload("photo-1234567");
+  assert.equal(a.status, 201);
+  assert.equal(b.status, 201);
+  assert.equal(b.body.photo.id, a.body.photo.id);
+  assert.equal(rows(env, "SELECT * FROM day_photos").length, 1);
+  assert.equal(env.IMAGES.m.size, 2);                                    // 原圖＋縮圖各一個，沒有多存
+
+  const notImage = await upload("photo-7654321", new Uint8Array([1, 2, 3]));
+  assert.equal(notImage.status, 400);
+  const fixed = await upload("photo-7654321");                           // 失敗不佔代號
+  assert.equal(fixed.status, 201);
+  assert.equal(rows(env, "SELECT * FROM day_photos").length, 2);
+});

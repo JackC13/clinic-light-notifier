@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { LOGIC } from "../src/applogic.js";
 import { appHtml } from "../src/appui.js";
 
-const { createPending, createTapGuard } = new Function(`${LOGIC}; return { createPending, createTapGuard };`)();
+const { createPending, createTapGuard, createLocks, createRids } = new Function(`${LOGIC}; return { createPending, createTapGuard, createLocks, createRids };`)();
 
 function setup(commit = async () => {}) {
   const timers = new Map(), sent = [], done = [], failed = [];
@@ -60,6 +60,38 @@ test("tap guard：捲動、拖曳、停住慣性捲動的點擊都不算", () =>
   g.down(10, 10, 4000); g.cancel(); assert.equal(g.allow(), false);
   g.scroll(5000); g.down(10, 10, 5080); assert.equal(g.allow(), false);  // 慣性捲動中按下
   g.scroll(6000); g.down(10, 10, 6500); assert.equal(g.allow(), true);
+});
+
+test("locks：進行中再按直接忽略；成功、失敗（含當場丟錯）都放鎖；不同動作互不影響", async () => {
+  let changes = 0;
+  const locks = createLocks(() => changes++);
+  let release, runs = 0;
+  const p = locks.run("a", () => { runs++; return new Promise((ok) => { release = ok; }); });
+  assert.equal(locks.busy("a"), true);
+  assert.equal(locks.run("a", () => { runs++; return Promise.resolve(); }), null);
+  assert.equal(runs, 1);
+  assert.notEqual(locks.run("b", () => Promise.resolve(1)), null);       // 別的動作照常
+  release("ok");
+  assert.equal(await p, "ok");
+  assert.equal(locks.busy("a"), false);
+  assert.ok(changes >= 4);                                               // 上鎖、放鎖都會通知畫面
+
+  await assert.rejects(locks.run("a", () => Promise.reject(new Error("boom"))), /boom/);
+  assert.equal(locks.busy("a"), false);                                  // 失敗也放鎖
+  await assert.rejects(locks.run("a", () => { throw new Error("sync"); }), /sync/);
+  assert.equal(locks.busy("a"), false);                                  // 當場丟錯也放鎖
+  assert.equal(await locks.run("a", () => 5), 5);                        // 可以再試
+});
+
+test("rids：同一份內容沿用同一個代號，內容改了或成功之後換新的", () => {
+  let n = 0;
+  const rids = createRids(() => "id" + ++n);
+  assert.equal(rids.get("add", "x"), "id1");
+  assert.equal(rids.get("add", "x"), "id1");
+  assert.equal(rids.get("add", "y"), "id2");
+  assert.equal(rids.get("other", "y"), "id3");
+  rids.done("add");
+  assert.equal(rids.get("add", "y"), "id4");
 });
 
 test("頁面的 script 可以解析（邏輯有嵌進去）", () => {
