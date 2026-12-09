@@ -214,7 +214,10 @@ test("頁面：第一次開沒有暫存；之後先顯示上次清單（更新�
 
   const waiting = await open(store, () => undefined);
   assert.match(waiting.text(), /牛奶/);
-  assert.match(waiting.text(), /更新中/);
+  assert.equal(toastText(waiting), "");                       // 很快的讀取不閃提示（0.3 秒內）
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(toastText(waiting), "更新中…");                // 超過 0.3 秒才出現，在提示條裡（不是標題列小標籤）
+  assert.doesNotMatch(waiting.text(), /更新中/);
   assert.equal(waiting.root.inert, true);
   assert.ok(waiting.root.classList.contains("stale"));
 
@@ -247,7 +250,9 @@ test("頁面：連不上或暫時確認不了身分時，上次清單留著（�
     const p = await open(store, () => reply);
     assert.match(p.text(), /牛奶/);
     assert.equal(p.root.inert, true);
-    assert.ok(p.body.find((e) => e.attrs.id === "stalebar"));
+    const t = toastsOf(p).find((e) => e.classList.contains("err"));
+    assert.ok(t);
+    assert.match(t.textContent, /還沒更新成功，這是上次的內容。.*再試一次/);
     assert.ok(store.has(`cache:${FAMILY}`));
   }
 });
@@ -458,9 +463,15 @@ test("送出中：修改記事連點「儲存」只送一次；讀取中「更�
   click(reload); click(reload);
   assert.equal(q.calls.filter((c) => c === "notes").length, 1);
   assert.equal(reload.disabled, true);
-  assert.ok(q.body.find((e) => e.attrs.id === "updating"));
+  assert.equal(q.body.find((e) => e.attrs.id === "updating"), null);      // 舊的標題列小標籤已拿掉
+  assert.equal(toastText(q), "");
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(toastText(q), "更新中…");
+  assert.equal(toastsOf(q).length, 1);
+  assert.ok(q.body.find((e) => e.tag === "i" && e.className === "tspin"));
   slow.resolve([200, { notes: noteList("牛奶") }]);
   await settle();
+  assert.equal(toastText(q), "已更新");               // 更新中… 換成結果
   assert.equal(q.body.find((e) => e.attrs.id === "reload").disabled, false);       // 重畫後是新的按鈕
   assert.equal(q.body.find((e) => e.attrs.id === "updating"), null);
 });
@@ -471,7 +482,7 @@ test("提示條：固定在畫面上方（標題列下面、避開瀏海），�
   assert.match(rule, /top:calc\(\d+px \+ env\(safe-area-inset-top/);
   assert.doesNotMatch(rule, /bottom:/);
   assert.match(html, /@keyframes toastin\{from\{transform:translateY\(-/);
-  assert.match(html, /prefers-reduced-motion:reduce\)\{\.toast\{animation:none\}/);
+  assert.match(html, /prefers-reduced-motion:reduce\)\{\.toast,\.toast i\.tspin\{animation:none\}/);
   assert.equal((html.match(/--toast-bg:/g) || []).length, 2);
 
   const later = [];
@@ -481,4 +492,21 @@ test("提示條：固定在畫面上方（標題列下面、避開瀏海），�
   click(byLabel(p, "完成：雞蛋"));
   assert.equal(toastsOf(p).length, 2);
   assert.equal(toastsOf(p)[0], first);
+});
+
+test("更新中提示：快速讀完不出現；讀取失敗換成紅色失敗提示並可再試", async () => {
+  let fail = true;
+  const slow = hold();
+  const q = await open(new Map(), (path) => (path.startsWith("boot") ? ok("牛奶")() : path === "notes" ? (fail ? slow.promise : [200, { notes: noteList("牛奶") }]) : [200, {}]));
+  click(q.body.find((e) => e.attrs.id === "reload"));
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(toastText(q), "更新中…");
+  slow.resolve("offline");
+  await settle();
+  const [t] = toastsOf(q);
+  assert.ok(t.classList.contains("err"));
+  assert.match(t.textContent, /連不上網路/);
+  fail = false;
+  click(byText(q, "再試一次")); await settle();
+  assert.equal(toastText(q), "已更新");
 });
