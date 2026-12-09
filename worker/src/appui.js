@@ -44,10 +44,14 @@ const PAGE = String.raw`<!doctype html>
   --bg:#f6f8f7;--card:#fff;--fg:#17231f;--muted:#66736e;--line:#e3e8e6;--chip:#e8eeeb;--chip-fg:#45524d;
   --accent:#06a35a;--accent-soft:#e6f6ee;--accent-fg:#0b5c33;--on-accent:#fff;--danger:#d64545;--input:#fff;
   --shadow:0 4px 12px rgba(0,0,0,.22);
+  --toast-bg:#222d28;--toast-fg:#fff;--toast-line:transparent;--toast-act:#7ff0b4;
+  --toast-err-bg:#7a1f1f;--toast-err-line:transparent;--toast-err-act:#ffd9d9;
 }
 @media (prefers-color-scheme:dark){:root{
   --bg:#0f1513;--card:#18201d;--fg:#e4ece8;--muted:#9aa8a3;--line:#2a3430;--chip:#232d29;--chip-fg:#c1cdc8;
   --accent:#16b56a;--accent-soft:#16352a;--accent-fg:#8fe0b6;--danger:#ff7a7a;--input:#121917;--shadow:0 4px 12px rgba(0,0,0,.5);
+  --toast-bg:#2e3b36;--toast-fg:#f2f7f4;--toast-line:#4a5a54;--toast-act:#8fe0b6;
+  --toast-err-bg:#5c2323;--toast-err-line:#a04848;--toast-err-act:#ffc9c9;
 }}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--fg)}
@@ -113,12 +117,13 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .sheet{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.4);display:flex;align-items:flex-end}
 .sheet>div{width:100%;max-width:560px;margin:0 auto;background:var(--card);border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:12px}
 .sheet h2{margin:0;font-size:17px}
-.toasts{position:fixed;left:0;right:0;bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:50;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;max-height:45vh;overflow:hidden;justify-content:flex-end}
+.toasts{position:fixed;left:0;right:0;bottom:calc(140px + var(--kb,0px) + env(safe-area-inset-bottom,0px));z-index:50;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;max-height:45vh;overflow:hidden;justify-content:flex-end}
 .toast{pointer-events:auto;max-width:calc(100% - 32px);flex:none;
-  background:#222d28;color:#fff;border-radius:12px;padding:6px 6px 6px 16px;display:flex;align-items:center;gap:6px;box-shadow:var(--shadow);font-size:15px}
-.toast button{border:0;background:none;color:#7ff0b4;font-weight:700;min-width:48px;min-height:44px;border-radius:8px}
-.toast span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.toast button{flex:none}
+  background:var(--toast-bg);color:var(--toast-fg);border:1px solid var(--toast-line);border-radius:12px;padding:6px 6px 6px 16px;display:flex;align-items:center;gap:6px;box-shadow:var(--shadow);font-size:15px}
+.toast.err{background:var(--toast-err-bg);border-color:var(--toast-err-line)}
+.toast button{border:0;background:none;color:var(--toast-act);font-weight:700;min-width:48px;min-height:44px;border-radius:8px;flex:none}
+.toast.err button{color:var(--toast-err-act)}
+.toast span{min-width:0;overflow-wrap:anywhere;padding:4px 0}
 .exp.gone,.ph.gone{opacity:.35}
 .exp.gone .m>span{text-decoration:line-through}
 .recent{padding-bottom:84px}     /* 捲到底時右下角的 ＋ 不要蓋住「放回」 */
@@ -201,7 +206,6 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .savebar>div{max-width:528px;margin:0 auto}
 .savebar .err{margin:0 2px;min-height:0}
 .savebar .btn.wide{margin-top:0}
-.expense .toasts{bottom:calc(140px + env(safe-area-inset-bottom,0px))}
 /* 鍵盤打開：收起底部導覽，把按鈕和視窗頂到鍵盤上面（--kb 是被鍵盤蓋住的高度） */
 .kb .nav,.kb .fab{display:none}
 .kb .savebar{bottom:var(--kb,0px);padding-bottom:8px}
@@ -376,29 +380,43 @@ __LOGIC__
     return true;
   }
   // 操作失敗：顯示提示，不整頁換掉；過期之類的才換成說明畫面
-  function oops(e) {
+  function oops(e, retry) {
     if (ERR[e.code] || e.code === "no_login") return fatal(e);
-    toast(msgOf(e), null);
+    fail(e, null, retry);
   }
 
-  // ── 提示條 ──
+  // ── 提示條（全部操作共用）──
+  // 一個容器、同一種樣式：成功 3 秒、失敗 8 秒（可以按「再試一次」）、有按鈕的 7 秒。
+  // 一般提示一次只留一則（新的取代舊的）；等待送出的「復原」另外算，最多顯示最新 2 筆，所以最多 3 則。
+  // 容器是 aria-live，螢幕報讀會念出來；失敗的用 role=alert 立刻念。
+  var TOAST_MS = 3000, TOAST_ACT_MS = 7000, TOAST_ERR_MS = 8000, UNDO_SHOWN = 2;
   var toastTimer = null;
   function toasts() {
     var box = document.getElementById("toasts");
     if (!box) {
-      box = h("div", { class: "toasts", id: "toasts" }, h("div", { id: "pending-toasts", style: "display:contents" }));
+      box = h("div", { class: "toasts", id: "toasts", role: "status", "aria-live": "polite" },
+        h("div", { id: "pending-toasts", style: "display:contents" }), h("div", { id: "toast-slot", style: "display:contents" }));
       document.body.appendChild(box);
     }
     return box;
   }
-  function toast(msg, action) {
-    var old = document.getElementById("toast");
-    if (old) old.remove();
+  function toast(msg, action, kind) {
+    toasts();
+    var slot = document.getElementById("toast-slot");
     clearTimeout(toastTimer);
-    var el = h("div", { class: "toast", id: "toast", role: "status" }, h("span", { text: msg }));
-    if (action) el.appendChild(h("button", { text: action.label, onclick: function () { el.remove(); action.run(); } }));
-    toasts().appendChild(el);
-    toastTimer = setTimeout(function () { el.remove(); }, action ? 7000 : 3000);
+    slot.textContent = "";
+    var err = kind === "err";
+    var el = h("div", { class: "toast" + (err ? " err" : ""), id: "toast", role: err ? "alert" : "status" }, h("span", { text: msg }));
+    if (action) el.appendChild(h("button", { text: action.label, onclick: function () { clearTimeout(toastTimer); el.remove(); action.run(); } }));
+    slot.appendChild(el);
+    toastTimer = setTimeout(function () { el.remove(); }, err ? TOAST_ERR_MS : action ? TOAST_ACT_MS : TOAST_MS);
+  }
+  function good(msg, action) { toast(msg, action || null); }
+  // 失敗：沒網路就用網路的說明，否則用伺服器說的；伺服器沒說清楚時用 fallback（例如「刪除失敗，請再試一次」）
+  function fail(e, fallback, retry) {
+    var said = e && e.code && e.code !== "error" && /[\u4e00-\u9fff]/.test(e.message || "");
+    var m = e && e.code === "offline" ? e.message : said ? e.message : (fallback || msgOf(e));
+    toast(m, retry ? { label: "再試一次", run: retry } : null, "err");
   }
 
   // ── 防誤觸 ──
@@ -413,9 +431,9 @@ __LOGIC__
   var COMMIT_DELAY = 5000;
   var gone = {};          // 已經送出成功的：晚到的舊清單不要讓它又冒出來
   var KINDS = {
-    note: { done: "已完成：", send: function (id, ka) { return api("POST", "notes/" + id + "/done", null, ka); } },
-    expense: { done: "已刪除：", send: function (id, ka) { return api("DELETE", "expenses/" + id, null, ka); } },
-    photo: { done: "已刪除：", send: function (id, ka) { return api("DELETE", "photos/" + id, null, ka); } }
+    note: { done: "已完成：", failed: "完成失敗，請再試一次", send: function (id, ka) { return api("POST", "notes/" + id + "/done", null, ka); } },
+    expense: { done: "已刪除：", failed: "刪除失敗，請再試一次", send: function (id, ka) { return api("DELETE", "expenses/" + id, null, ka); } },
+    photo: { done: "已刪除：", failed: "刪除失敗，請再試一次", send: function (id, ka) { return api("DELETE", "photos/" + id, null, ka); } }
   };
   // 頁面可能還沒送出就被系統關掉：待送的也記在手機上，下次開啟補送
   // 聊天室 token 裡的聊天室 ID（只用來分開手機上的暫存，權限仍由伺服器檢查）
@@ -441,7 +459,11 @@ __LOGIC__
       if (item.type !== "note" && !leaving) reread();
     },
     // 離開頁面時送失敗的留在手機上，下次開啟再送；停在畫面上失敗就恢復原狀並告知
-    onFail: function (item, e) { if (leaving) return; forget(item.key); refresh(); reread(); oops(e); }
+    onFail: function (item, e) {
+      if (leaving) return; forget(item.key); refresh(); reread();
+      if (ERR[e.code] || e.code === "no_login") return fatal(e);
+      fail(e, KINDS[item.type].failed, function () { later(item.type, item.id, item.label); });
+    }
   });
   function later(type, id, label) {
     var item = { key: type + ":" + id, type: type, id: id, label: label, at: Date.now() };
@@ -461,7 +483,7 @@ __LOGIC__
     toasts();
     var box = document.getElementById("pending-toasts");
     box.textContent = "";
-    pend.waiting().forEach(function (item) {
+    pend.waiting().slice(-UNDO_SHOWN).forEach(function (item) {
       box.appendChild(h("div", { class: "toast", role: "status" }, h("span", { text: KINDS[item.type].done + item.label }),
         h("button", { text: "復原", "aria-label": "復原：" + item.label, onclick: function () { unlater(item.key); } })));
     });
@@ -665,9 +687,9 @@ __LOGIC__
         api("POST", "notes/restore", { id: n.id }).then(function () {
           delete gone["note:" + n.id];
           S.recent = S.recent.filter(function (x) { return x.id !== n.id; });
-          toast("已放回：" + n.text, null);
+          good("已放回：" + n.text);
           return load();
-        }).catch(function (e) { btn.disabled = false; oops(e); loadRecent(); });
+        }).catch(function (e) { btn.disabled = false; loadRecent(); oops(e, function () { btn.click(); }); });
       }) });
       box.appendChild(h("div", { class: "item" },
         h("div", null, h("span", { text: catOf(n.category).icon + " " + n.text }), n.who ? h("small", { text: n.who + " 完成" }) : null), btn));
@@ -699,8 +721,8 @@ __LOGIC__
       if (remindAt !== due) body.remindAt = remindAt || null;
       api("PATCH", "notes/" + n.id, body).then(function (d) {
         S.notes = S.notes.map(function (x) { return x.id === n.id ? d.note : x; });
-        S.editing = null; renderNotes(); toast(body.remindAt ? "已設提醒" : body.remindAt === null ? "已取消提醒" : "已修改", null);
-      }).catch(oops);
+        S.editing = null; renderNotes(); good(body.remindAt ? "已設提醒" : body.remindAt === null ? "已取消提醒" : "已儲存");
+      }).catch(function (e) { oops(e, save); });
     }
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") save(); if (e.key === "Escape") { S.editing = null; renderNotes(); } });
     return h("div", { class: "editor" }, input, picker, remind,
@@ -746,10 +768,11 @@ __LOGIC__
         if (input.value === sent) input.value = "";
         names = names.concat(d.notes.map(function (x) { return x.text; }));
         added.textContent = "✓ 已記下：" + names.join("、");
+        good(d.notes.length > 1 ? "已新增 " + d.notes.length + " 筆" : "已記下");
         closeBtn.textContent = "完成";
         remindAt = ""; drawRemind();
         if (!S.sheet) refresh();       // 回應回來前視窗已經關了
-      }).catch(function (e) { saving = false; if (ERR[e.code] || e.code === "no_login") return fatal(e); err.textContent = msgOf(e); });
+      }).catch(function (e) { saving = false; if (ERR[e.code] || e.code === "no_login") return fatal(e); fail(e, "新增失敗，請再試一次", save); });
     }
     input.addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.isComposing) save(); });
     sheetEl = h("div", { class: "sheet", onclick: function (e) { if (e.target === sheetEl) close(); } },
@@ -800,9 +823,9 @@ __LOGIC__
       api("POST", "expenses", { amount: F.amount, currency: F.currency, title: F.title, category: F.category || null, date: F.date })
         .then(function (d) {
           F.amount = ""; F.title = ""; F.category = ""; F.date = cfg.today;
-          toast(d.line, { label: "撤銷", run: function () { undoExpense(d.id); } });
+          good(d.line, { label: "撤銷", run: function () { undoExpense(d.id); } });
           return load();
-        }).catch(function (e) { saving = false; btn.disabled = false; btn.textContent = "記下來"; err.textContent = ERR[e.code] ? "" : msgOf(e); oops(e); });
+        }).catch(function (e) { saving = false; btn.disabled = false; btn.textContent = "記下來"; err.textContent = ""; oops(e, save); });
     }
     title.addEventListener("keydown", function (e) { if (e.key === "Enter") save(); });
 
@@ -817,7 +840,7 @@ __LOGIC__
   }
 
   function undoExpense(id) {
-    api("DELETE", "expenses/" + id + "?undo=1").then(function () { toast("已撤銷", null); return load(); }).catch(oops);
+    api("DELETE", "expenses/" + id + "?undo=1").then(function () { good("已撤銷"); return load(); }).catch(function (e) { oops(e, function () { undoExpense(id); }); });
   }
 
   function recent() {
@@ -1032,8 +1055,8 @@ __LOGIC__
       if (f.currency !== x.currency) body.currency = f.currency;
       if (!Object.keys(body).length) return close();
       if (busy) return; busy = true;
-      api("PATCH", "expenses/" + x.id, body).then(function () { S.edit = null; toast("已修改", null); return load(); })
-        .catch(function (e) { busy = false; err.textContent = ERR[e.code] ? "" : msgOf(e); oops(e); });
+      api("PATCH", "expenses/" + x.id, body).then(function () { S.edit = null; good("已儲存"); return load(); })
+        .catch(function (e) { busy = false; err.textContent = ""; oops(e, save); });
     }
     function del() {
       if (busy) return;
@@ -1115,9 +1138,11 @@ __LOGIC__
     function saveCaption() {
       var text = input.value.trim();
       if (text === p.caption) return toast("沒有變更", null);
-      api("PATCH", "photos/" + p.id, { caption: text }).then(function (r) {
-        p.caption = r.photo.caption; toast(text ? "已存備註" : "已清除備註", null); keepScroll(renderPhotos);
-      }).catch(function (e) { closeLight(); oops(e); });
+      (function send() {
+        api("PATCH", "photos/" + p.id, { caption: text }).then(function (r) {
+          p.caption = r.photo.caption; good(text ? "已存備註" : "已清除備註"); keepScroll(renderPhotos);
+        }).catch(function (e) { closeLight(); oops(e, send); });
+      })();
     }
     function remove() {
       closeLight();
@@ -1209,7 +1234,7 @@ __LOGIC__
         files = files.slice(i); info.textContent = files.length ? "還有 " + files.length + " 張沒上傳" : "";
         err.textContent = ERR[e.code] ? "" : (ok ? "已加入 " + ok + " 張；" : "") + msgOf(e);
         if (ok) stale = true;       // 先不重畫（會清掉選好的照片），關掉視窗時再更新
-        if (ERR[e.code] || e.code === "no_login") fatal(e);
+        if (ERR[e.code] || e.code === "no_login") fatal(e); else fail(e, "上傳失敗，請再試一次", files.length ? start : null);
       }
     }
     var el = h("div", { class: "sheet", onclick: function (e) { if (e.target === el) close(); } },
