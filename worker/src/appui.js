@@ -77,9 +77,13 @@ main{padding:12px 16px;max-width:560px;margin:0 auto}
 .check{flex:none;width:64px;min-height:56px;border:0;border-right:1px solid var(--line);margin-right:12px;background:none;display:grid;place-items:center;border-radius:12px 0 0 12px;touch-action:manipulation}
 .check i{width:28px;height:28px;border-radius:7px;border:2px solid #aab6b1;display:grid;place-items:center;color:transparent;font-style:normal;font-size:15px;font-weight:700;transition:background .15s}
 .check[aria-checked=true] i{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-.txt{flex:0 1 auto;min-width:132px;text-align:left;border:0;background:none;padding:10px 12px 10px 0;min-height:52px;display:block;word-break:break-word}
+.txt{flex:1 1 0;min-width:96px;text-align:left;border:0;background:none;padding:10px 12px 10px 0;min-height:52px;display:block;word-break:break-word;cursor:default}
 .txt small{display:block;color:var(--muted);font-size:13px}
 .gone .txt>span{text-decoration:line-through;color:var(--muted)}
+.pen{flex:none;width:44px;height:44px;min-width:44px;align-self:center;border:0;background:none;color:var(--muted);border-radius:10px;display:grid;place-items:center;padding:0;touch-action:manipulation}
+.pen svg{width:20px;height:20px;display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pen:active{background:var(--chip)}
+.pen[disabled]{opacity:.4}
 .editor{background:var(--card);border:1px solid var(--accent);border-radius:12px;padding:12px;margin-bottom:6px;display:flex;flex-direction:column;gap:10px}
 .empty{text-align:center;color:var(--muted);padding:48px 0}
 .empty b{display:block;font-size:40px;margin-bottom:6px}
@@ -168,7 +172,6 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .daybox{border-color:var(--accent)}
 .daybox .row{align-items:center;justify-content:space-between;margin-top:6px}
 .link{border:0;background:var(--accent-soft);color:var(--accent-fg);min-height:44px;padding:0 14px;border-radius:10px;font-weight:700}
-.exp.tap{width:100%;text-align:left;font:inherit;color:inherit;background:var(--card)}
 .more{width:100%;min-height:48px;border:1px dashed var(--line);border-radius:12px;background:none;color:var(--muted);margin-bottom:10px}
 .danger{background:none;border:1px solid var(--danger);color:var(--danger);font-weight:700}
 .btn.dangerfill{background:var(--danger)}
@@ -700,17 +703,25 @@ __LOGIC__
     return "⏰ " + (d.getUTCMonth() + 1) + "/" + d.getUTCDate() + " " + String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0") + (cfg.zone ? "（" + cfg.zone + "）" : "");
   }
 
-  // 只有勾選框會完成；點文字是修改；列上其他地方沒有作用
+  // 鉛筆（編輯）按鈕：44×44 觸控範圍，進入修改的唯一入口
+  function penBtn(label, off, go) {
+    var svg = svgEl("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
+    svg.appendChild(svgEl("path", { d: "M12 20h9" }));
+    svg.appendChild(svgEl("path", { d: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" }));
+    return h("button", { class: "pen", type: "button", "aria-label": label, disabled: off, onclick: tap(function () { if (!off) go(); }) }, svg);
+  }
+  // 只有勾選框會完成、只有鉛筆會進入修改；點文字沒有作用（避免誤觸）
   function noteRow(n) {
     var meta = n.dueWall ? dueText(n.dueWall) : "";
     var key = "note:" + n.id, done = pend.has(key);
     return h("div", { class: "item" + (done ? " gone" : ""), "data-num": n.num },
       h("button", { class: "check", role: "checkbox", "aria-checked": done ? "true" : "false", "aria-label": "完成：" + n.text,
         onclick: tap(function () { if (pend.has(key)) unlater(key); else later("note", n.id, n.text); }) }, h("i", { text: "✓" })),
-      h("button", { class: "txt", "aria-label": "修改：" + n.text, onclick: tap(function () { if (!pend.has(key)) { S.editing = n.id; renderNotes(); } }) },
+      h("div", { class: "txt" },
         h("span", { text: n.text }), meta ? h("small", { text: meta }) : null),
       n.thumb ? h("button", { class: "thumb", "aria-label": "看附圖：" + n.text, onclick: tap(function () { showNoteImage(n); }) },
-        h("img", { src: n.thumb, alt: "附圖", loading: "lazy", onload: imgLoaded, onerror: imgLoaded })) : null);
+        h("img", { src: n.thumb, alt: "附圖", loading: "lazy", onload: imgLoaded, onerror: imgLoaded })) : null,
+      penBtn("編輯：" + n.text, done, function () { S.editing = n.id; renderNotes(); }));
   }
   // 縮圖還沒載入時外框閃動（骨架），載好或失敗就停
   function imgLoaded(e) { if (e.target.parentNode) e.target.parentNode.classList.add("ld"); }
@@ -1138,9 +1149,10 @@ __LOGIC__
   function entryRow(x) {
     var cat = cfg.expenseCategories.filter(function (c) { return c.key === x.category; })[0] || cfg.expenseCategories[cfg.expenseCategories.length - 1];
     var off = pend.has("expense:" + x.id);
-    return h("button", { class: "exp tap" + (off ? " gone" : ""), "aria-label": "修改 " + x.title, onclick: tap(function () { if (!off) { S.edit = x; renderReport(); } }) },
+    return h("div", { class: "exp" + (off ? " gone" : "") },
       h("div", { class: "m" }, h("span", { text: cat.icon + " " + x.title }), h("small", { text: md(x.date) + "｜" + x.who })),
-      h("b", { text: x.money }));
+      h("b", { text: x.money }),
+      penBtn("編輯：" + x.title, off, function () { S.edit = x; renderReport(); }));
   }
 
   function centsText(c) { return (c / 100).toFixed(2).replace(/0+$/, "").replace(/\.$/, ""); }
