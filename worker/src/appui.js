@@ -176,6 +176,8 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .dayhead b{font-size:14px}
 .dayhead small{flex:1;color:var(--muted);font-variant-numeric:tabular-nums}
 .dayhead button{min-width:44px;min-height:44px;border:0;border-radius:10px;background:var(--chip);color:var(--chip-fg);font-size:18px}
+.pvbox{display:flex;align-items:center;gap:12px}
+.pvbox img{width:84px;height:84px;object-fit:cover;border-radius:10px;background:var(--chip)}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .ph{position:relative;aspect-ratio:3/4;border:0;padding:0;border-radius:8px;background:var(--chip);overflow:hidden;display:block;width:100%}
 .ph img{width:100%;height:100%;object-fit:cover;display:block}
@@ -869,7 +871,8 @@ __LOGIC__
   }
 
   // ── 記帳 ──
-  var F = { amount: "", currency: null, title: "", category: "", date: "" };
+  var F = { amount: "", currency: null, title: "", category: "", date: "", photo: null, photoUrl: "", expId: null };
+  function clearPhoto() { if (F.photoUrl) URL.revokeObjectURL(F.photoUrl); F.photo = null; F.photoUrl = ""; }
 
   function renderExpense() {
     if (F.currency === null) F.currency = cfg.defaultCurrency;
@@ -899,22 +902,54 @@ __LOGIC__
     var catSeg = chips(cats, F.category, function (k) { F.category = k; renderExpense(); }, "分類");
     catSeg.className = "catgrid seg";
 
+    // 收據照片：拍照或從相簿選一張，縮小後存到「那一天」的相簿（跟聊天室傳的照片同一個地方、同一個容量上限）
+    var pick = h("input", { type: "file", accept: "image/*", id: "receipt", "aria-label": "拍照或選收據照片", style: "display:none" });
+    pick.addEventListener("change", function () {
+      var f = pick.files && pick.files[0];
+      if (!f) return;
+      clearPhoto(); F.photo = f; F.photoUrl = URL.createObjectURL(f);
+      renderExpense();
+    });
+    var photoBox = F.photo
+      ? h("div", { class: "pvbox" },
+          h("img", { src: F.photoUrl, alt: "收據照片預覽" }),
+          h("button", { type: "button", class: "btn ghost", "data-lock": "expense:add", "aria-label": "移除照片", onclick: function () { clearPhoto(); renderExpense(); }, text: "✕ 移除照片" }))
+      : h("button", { type: "button", class: "btn ghost wide", "data-lock": "expense:add", onclick: function () { pick.click(); }, text: "📷 拍照／選照片" });
+
     var btn = lockBtn("expense:add", "btn wide", "記下來", "記錄中…", save, { id: "save", onmousedown: keepFocus });
     function save() {
       err.textContent = "";
-      if (!F.amount || !(parseFloat(F.amount) > 0)) { err.textContent = "請輸入金額"; amount.focus(); return; }
-      if (!F.title.trim() && !F.category) { err.textContent = "請輸入內容，或選一個分類"; title.focus(); return; }
+      var photoOnly = !F.amount && F.photo && !F.expId;       // 沒有金額、只有照片：只存照片到那一天
+      if (!F.expId && !photoOnly) {
+        if (!F.amount || !(parseFloat(F.amount) > 0)) { err.textContent = F.photo ? "請輸入金額" : "請輸入金額，或附一張照片"; amount.focus(); return; }
+        if (!F.title.trim() && !F.category) { err.textContent = "請輸入內容，或選一個分類"; title.focus(); return; }
+      }
       var payload = { amount: F.amount, currency: F.currency, title: F.title, category: F.category || null, date: F.date };
       payload.rid = rids.get("expense:add", JSON.stringify(payload));      // 連點、逾時後再試：同一份內容只會記一筆
+      var day = F.date, photo = F.photo, caption = F.title.trim(), line = "", expId = F.expId;
       var p = locks.run("expense:add", function () {
-        return api("POST", "expenses", payload).then(function (d) {
-          rids.done("expense:add");
-          F.amount = ""; F.title = ""; F.category = ""; F.date = cfg.today;
-          good(d.line, { label: "撤銷", run: function () { undoExpense(d.id); } });
+        var step = photoOnly || expId ? Promise.resolve(null) : api("POST", "expenses", payload).then(function (d) { rids.done("expense:add"); F.expId = expId = d.id; line = d.line; return d; });
+        return step.then(function (d) {
+          if (!photo) return d;
+          var rk = "photo:exp|" + photo.name + "|" + photo.size + "|" + photo.lastModified;
+          return prepareUpload(photo).then(function (fd) {
+            if (caption) fd.append("caption", caption);
+            return api("POST", "photos?day=" + encodeURIComponent(day) + "&rid=" + rids.get(rk, day), fd);
+          }).then(function () { rids.done(rk); return d; });
         });
       });
       if (!p) return;
-      p.then(function () { return load(); }, function (e) { err.textContent = ""; oops(e, save); });
+      p.then(function (d) {
+        var undo = d ? { label: "撤銷", run: function () { undoExpense(d.id); } } : null;
+        clearPhoto(); F.amount = ""; F.title = ""; F.category = ""; F.date = cfg.today; F.expId = null;
+        good(d ? d.line + (photo ? " 📷" : "") : "已存照片到 " + dayText(day), undo);
+        S.photos = null;
+        return load();
+      }, function (e) {
+        err.textContent = "";
+        // 花費已經記好、只有照片沒上傳成功：再試一次只會補傳照片，不會多記一筆
+        oops(e, save);
+      });
     }
     title.addEventListener("keydown", function (e) { if (e.key === "Enter") save(); });
 
@@ -924,7 +959,8 @@ __LOGIC__
         h("label", { class: "f", text: "幣別" }), curSeg,
         h("label", { class: "f", for: "title", text: "內容" }), title,
         h("label", { class: "f", text: "分類（沒選會依內容自動分類）" }), catSeg,
-        h("label", { class: "f", for: "date", text: "日期" }), date),
+        h("label", { class: "f", for: "date", text: "日期" }), date,
+        h("label", { class: "f", text: "收據照片（選填，會存到那一天的相簿）" }), pick, photoBox),
       recent());
     frame("記一筆", form, h("div", { class: "savebar" }, h("div", null, err, btn)));
   }
@@ -1377,7 +1413,7 @@ __LOGIC__
       booting = false;
       var fresh = res.data;
       if (!fresh && stale) return staleFailed(new Error("清單讀取失敗，請稍後再試"));
-      if (stale) F = { amount: "", currency: null, title: "", category: "", date: "" };    // 表單預設值改用新的日期、幣別
+      if (stale) { clearPhoto(); F = { amount: "", currency: null, title: "", category: "", date: "", photo: null, photoUrl: "", expId: null }; }    // 表單預設值改用新的日期、幣別
       setStale(false, true);
       cfg = res.me; cfg.loadedAt = Date.now();
       if (!fresh) { render(); return load(); }
