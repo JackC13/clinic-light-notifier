@@ -1083,3 +1083,32 @@ test("app 防重複：照片上傳用 ?rid=，同一張重送只存一次；被�
   assert.equal(fixed.status, 201);
   assert.equal(rows(env, "SELECT * FROM day_photos").length, 2);
 });
+
+// ───────────────────────── 記一筆附收據照片 ─────────────────────────
+
+test("記一筆附照片：畫面有拍照／選照片、預覽、移除；縮圖後上傳（沿用同一組上傳函式）", async () => {
+  const html = appHtml(makeEnv());
+  for (const s of ['id: "receipt"', 'accept: "image/*"', "收據照片預覽", "移除照片", "拍照／選照片", "prepareUpload(photo)", 'api("POST", "photos?day="', "shrink(file, 1600"]) assert.ok(html.includes(s), s);
+  assert.doesNotMatch(html, /\$\{/);
+});
+
+test("記一筆附照片：先記花費、再把照片存到同一天（備註帶內容）；沒有金額只存照片；容量滿了照片被拒但花費已記好", async (t) => {
+  const env = setup(t, { PHOTO_STORAGE_LIMIT_MB: "1" });
+  const exp = await call(env, "POST", "expenses", { body: { amount: "12.5", title: "藥局", date: "2026-12-05" } });
+  assert.equal(exp.status, 201);
+  const ph = await upload(env, "2026-12-05", { caption: "藥局" });
+  assert.equal(ph.status, 201);
+  assert.equal(ph.body.photo.day, "2026-12-05");
+  assert.equal(rows(env, "SELECT COUNT(*) AS n FROM image_sizes")[0].n, 1);
+  // 只有照片、沒有花費
+  assert.equal((await upload(env, "2026-12-06")).status, 201);
+  assert.equal(rows(env, "SELECT COUNT(*) AS n FROM expenses")[0].n, 1);
+  // 超過上限：照片 507 且有中文訊息；先前記的花費不受影響
+  await upload(env, "2026-12-07", { image: BIG() });
+  const full = await upload(env, "2026-12-07", { image: BIG() });
+  assert.equal(full.status, 507);
+  assert.match(full.body.message, /照片空間快滿了/);
+  assert.equal(rows(env, "SELECT COUNT(*) AS n FROM expenses")[0].n, 1);
+  // 另一個聊天室看不到這張
+  assert.equal(rows(env, "SELECT COUNT(*) AS n FROM day_photos WHERE chat_id = 'Cother'")[0].n, 0);
+});
