@@ -437,6 +437,25 @@ test("送出中：記一筆失敗要放鎖、顯示失敗提示條；內容沒�
   assert.equal(posts(p, "expenses").length, 3);
 });
 
+test("記事列：點名稱不會進入修改（防誤觸），只有鉛筆按鈕會；花費列同樣改用鉛筆", async () => {
+  const p = await open(new Map(), (path) => (path.startsWith("boot") ? ok("牛奶")() : [200, {}]));
+  const name = p.body.find((e) => e.className === "txt");
+  assert.equal(name.tag, "div");
+  assert.equal(name.on, undefined);                                   // 名稱沒有點擊動作
+  assert.equal(p.body.find((e) => e.attrs.id === "edit-input"), null);
+  const pen = p.body.find((e) => e.attrs["aria-label"] === "編輯：牛奶");
+  assert.equal(pen.tag, "button");
+  assert.equal(pen.className, "pen");
+  assert.ok(pen.find((e) => e.tag === "svg"));                         // 內嵌 SVG 鉛筆
+  click(pen);
+  assert.ok(p.body.find((e) => e.attrs.id === "edit-input"));
+  // 樣式：鉛筆至少 44×44；花費列不再是整列可點的按鈕
+  const page = appHtml(makeEnv());
+  assert.match(page, /\.pen\{[^}]*width:44px;height:44px/);
+  assert.doesNotMatch(page, /exp tap/);
+  assert.match(page, /penBtn\("編輯：" \+ x\.title/);
+});
+
 test("送出中：修改記事連點「儲存」只送一次；讀取中「更新中」標示出現、↻ 停用，讀完恢復", async () => {
   const gate = hold();
   const p = await open(new Map(), (path) => {
@@ -444,7 +463,7 @@ test("送出中：修改記事連點「儲存」只送一次；讀取中「更�
     if (path === "notes/1") return gate.promise;
     return [200, {}];
   });
-  click(p.body.find((e) => e.attrs["aria-label"] === "修改：牛奶"));
+  click(p.body.find((e) => e.attrs["aria-label"] === "編輯：牛奶"));
   const input = p.body.find((e) => e.attrs.id === "edit-input");
   input.value = "鮮奶";
   const save = byText(p, "儲存");
