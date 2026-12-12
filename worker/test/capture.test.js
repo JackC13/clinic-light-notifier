@@ -265,3 +265,20 @@ test("webhook: 全部完成 100 筆、空分類、@機器人", async (t) => {
   await send(t, env, null, { postback: buttons(ask.replies[0]).確定 });
   assert.deepEqual(stored(env), []);
 });
+
+test("閒聊：買東西的感想、數量評論不記錄（一次買8隻）", () => {
+  for (const t of ["一次買8隻", "一次買三個", "一共買8隻", "每次買2包", "總共買5個", "我買了三個", "買太多了吧", "買好多喔", "一口氣買了8隻"]) {
+    assert.equal(parseCommand(t), null, t);
+    assert.equal(looksLikeNote(t), false, t);
+  }
+  assert.equal(parseCommand("買8隻"), null);   // 只有數量沒有東西，規則不記（交給 AI 提示判斷）
+});
+
+test("待辦：口語記事照樣記（到X買Y、要買Y、記得買Y、買Y）", () => {
+  assert.deepEqual(notes("到warehouse買 buzzy bee"), ["buy:buzzy bee（warehouse）"]);
+  assert.deepEqual(notes("要買牛奶"), ["buy:牛奶"]);
+  assert.deepEqual(notes("記得買牛奶"), ["buy:牛奶"]);
+  assert.deepEqual(notes("買牛奶"), ["buy:牛奶"]);
+  assert.deepEqual(notes("去全聯買8隻雞腿"), ["buy:8隻雞腿（全聯）"]);
+  assert.equal(parseCommand("出國的都可以完成了")?.cmd, "noteBulkDone");
+});

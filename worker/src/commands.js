@@ -319,7 +319,10 @@ const QTY = /^(?:很多|好多|超多|一堆|多一點|多點|一點點?|一些|
 const STORE = /^(?:去|到|在|上)?\s*([A-Za-z][A-Za-z0-9.'’&-]*(?:\s+[A-Za-z][A-Za-z0-9.'’&-]*)?|[^\s，,、]{1,6}?)\s*(?:上|去)?\s*(?=買\s*\S)/;
 // 「we買牛奶」「I 買」是在聊天，英文代名詞不是店名
 const EN_PRONOUN = /(?:^|\s)(?:i|we|he|she|they|you)(?:['’][a-z]*)?(?=\s|$)/i;
-const NOT_STORE = /剛|已|昨|有|沒|也|都|還|再|又|才|就|先|會|想|不|了|我|你|他|她|大家|要|得|記/;
+// 「一次買8隻」「總共買5個」「每次買2包」：次數、頻率、總量的說法不是店名
+const NOT_STORE = /剛|已|昨|有|沒|也|都|還|再|又|才|就|先|會|想|不|了|我|你|他|她|大家|要|得|記|次|共|一口氣|一直|常|通常|平常|一起|同時|整個|全部|這麼|那麼|這樣|那樣/;
+// 只有數量（「8隻」「三個」）沒有說買什麼：是在聊數量，不是要記的東西
+const ONLY_QTY = /^(?:[0-9０-９]+|[一二兩三四五六七八九十百]+)\s*(?:個|隻|包|盒|瓶|袋|條|罐|份|顆|張|件|雙|支|本|片|串|箱|組|台|套|件|次|碗|杯|塊|斤|公斤)$/;
 
 // 長度：英文 / 數字整個字算 1，空白不算（「Puriluna 夢境沐浴露 系列」= 8）
 const wordLength = (t) => t.replace(/[A-Za-z0-9][A-Za-z0-9.'+&-]*/g, "A").replace(/\s+/g, "").length;
@@ -453,6 +456,7 @@ export function parseNaturalNote(raw) {
       if (!core) return null;
       // 只剩動詞或空殼詞（「買」「帶」「這個」「東西」）：沒有說要記什麼
       if (/^(?:買|帶)$/.test(core) || (VAGUE.test(core) && !reminded)) return null;
+      if (ONLY_QTY.test(core)) return null;
       if (category !== "todo" && PEOPLE.test(core)) return null;
       if (!sure && (wordLength(core) > 14 || CHATTY.test(core))) return null;
       const t = (prefix + (tags.length ? `${item}（${tags.join("、")}）` : item)).slice(0, 30);
