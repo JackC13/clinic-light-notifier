@@ -57,13 +57,15 @@ class WidgetTest {
     }
 
     @Test fun offlineKeepsLastData_deniedClearsIt() {
-        val store = Store.get(context)
+        val prefs = context.getSharedPreferences("test", Context.MODE_PRIVATE)
+        val store = Store(prefs)
         store.setUrl(url)
         store.apply(url, fresh, now)
         store.apply(url, FetchResult.Failed("連不上網路"), now + 1000)
         assertEquals("王家", store.state.value.data?.chatName)
         assertEquals(now, store.state.value.fetchedAt)
         assertEquals("連不上網路", store.state.value.error)
+        assertEquals(store.state.value, Store(prefs).state.value)     // App 重開後一樣
         store.apply(url, FetchResult.NotModified, now + 2000)
         assertNull(store.state.value.error)
         assertEquals(now + 2000, store.state.value.fetchedAt)
@@ -71,7 +73,7 @@ class WidgetTest {
         assertNotNull(store.state.value.data)
         store.apply(url, FetchResult.Denied, now)
         assertNull(store.state.value.data)
-        assertTrue(context.getSharedPreferences("widget", Context.MODE_PRIVATE).all.keys == setOf("url", "error"))
+        assertEquals(setOf("url", "error"), prefs.all.keys)
     }
 
     @Test fun settingsScreenOpens() {

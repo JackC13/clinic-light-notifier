@@ -10,7 +10,14 @@ permissions:
   contents: read
 
 jobs:
+  # 測試和編譯互不相干，分開同時跑
   build:
+    strategy:
+      matrix:
+        include:
+          - { task: testDebugUnitTest, artifact: test-report, path: "android-widget/app/build/screenshots/\nandroid-widget/app/build/reports/tests/" }
+          - { task: assembleDebug, artifact: family-widget, path: "android-widget/app/build/outputs/apk/debug/*.apk" }
+    name: ${{ matrix.task }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -22,14 +29,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Test and build
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          cache: gradle
+      - run: ./gradlew --no-daemon --max-workers=4 ${{ matrix.task }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: family-widget
+          name: ${{ matrix.artifact }}
           if-no-files-found: ignore
-          path: |
-            android-widget/app/build/outputs/apk/debug/*.apk
-            android-widget/app/build/screenshots/*.png
-            android-widget/app/build/reports/tests/
+          path: ${{ matrix.path }}

@@ -12,7 +12,7 @@
 ### 方法 A：從 GitHub 下載（電腦不用裝任何東西）
 
 GitHub → **Actions** → 「Android 小工具」→ 最新一次成功的執行 → 最下面 **Artifacts** 的 `family-widget`。
-解壓縮後是 `apk/debug/app-debug.apk`。沒有可下載的（保留 90 天）就按 **Run workflow** 再跑一次。
+解壓縮後是 `app-debug.apk`。沒有可下載的（保留 90 天）就按 **Run workflow** 再跑一次。
 
 > 每次在 GitHub 編譯用的簽章都不同，之後要更新得先移除舊的 App 再裝，網址要重貼一次。不想這樣就用方法 B，固定在同一台電腦編譯。
 

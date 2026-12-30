@@ -21,7 +21,7 @@ data class Snapshot(
  * 設定和上次的資料。用 SharedPreferences 存（離線、重開機後還在），
  * 同時放一份在 StateFlow：小工具畫面還開著的時候，資料一變就跟著重畫。
  */
-class Store private constructor(private val prefs: SharedPreferences) {
+class Store internal constructor(private val prefs: SharedPreferences) {
     private val _state = MutableStateFlow(load())
     val state: StateFlow<Snapshot> = _state.asStateFlow()
 
