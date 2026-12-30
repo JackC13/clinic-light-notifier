@@ -119,7 +119,12 @@ private fun Loaded(snap: Snapshot, data: WidgetData) {
             data.todos.take(todoRows(LocalSize.current.height.value)).forEach { Label(it, colors.onSurface) }
         }
         Spacer(GlanceModifier.height(6.dp))
-        Label("💰 ${data.monthLabel} ${data.totals.joinToString("｜").ifEmpty { "還沒有花費" }}", colors.onSurface, bold = true)
+        // 窄的小工具：字小一點、放不下就換行，每個幣別都要看得到
+        val narrow = LocalSize.current.width < 240.dp
+        Label(
+            "${if (narrow) "" else "💰 "}${data.monthLabel} ${data.totals.joinToString("｜").ifEmpty { "還沒有花費" }}",
+            colors.onSurface, size = if (narrow) 12 else 14, bold = true, maxLines = 2,
+        )
         val time = TIME.format(Instant.ofEpochMilli(snap.fetchedAt).atZone(ZoneId.systemDefault()))
         Label(
             if (snap.error == null) "$time 更新" else "⚠ ${snap.error}・$time 的資料",

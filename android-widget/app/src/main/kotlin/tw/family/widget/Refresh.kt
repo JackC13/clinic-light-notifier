@@ -46,7 +46,7 @@ fun fetch(url: String, etag: String?): FetchResult {
             else -> FetchResult.Failed("伺服器暫時沒有回應（$code）")
         }
     } catch (_: IOException) {
-        FetchResult.Failed("連不上網路")
+        FetchResult.Failed("離線")
     } catch (_: JSONException) {
         FetchResult.Failed("資料格式不對")
     } finally {

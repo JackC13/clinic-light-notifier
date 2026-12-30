@@ -25,6 +25,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "xhdpi")
@@ -61,10 +64,10 @@ class WidgetTest {
         val store = Store(prefs)
         store.setUrl(url)
         store.apply(url, fresh, now)
-        store.apply(url, FetchResult.Failed("連不上網路"), now + 1000)
+        store.apply(url, FetchResult.Failed("離線"), now + 1000)
         assertEquals("王家", store.state.value.data?.chatName)
         assertEquals(now, store.state.value.fetchedAt)
-        assertEquals("連不上網路", store.state.value.error)
+        assertEquals("離線", store.state.value.error)
         assertEquals(store.state.value, Store(prefs).state.value)     // App 重開後一樣
         store.apply(url, FetchResult.NotModified, now + 2000)
         assertNull(store.state.value.error)
@@ -76,6 +79,31 @@ class WidgetTest {
         assertEquals(setOf("url", "error"), prefs.all.keys)
     }
 
+    @Test fun fetchHandlesServerAnswers() {
+        val body = json.toByteArray()
+        assertEquals(fresh, serve("200 OK\r\nETag: \"e1\"\r\nContent-Length: ${body.size}", body) { fetch(it, null) })
+        assertEquals(FetchResult.NotModified, serve("304 Not Modified") { fetch(it, "\"e1\"") })
+        assertTrue(lastRequest, lastRequest.contains("If-None-Match: \"e1\""))
+        assertEquals(FetchResult.Denied, serve("401 Unauthorized\r\nContent-Length: 0") { fetch(it, null) })
+        assertTrue(serve("503 Unavailable\r\nContent-Length: 0") { fetch(it, null) } is FetchResult.Failed)
+        assertEquals(FetchResult.Failed("資料格式不對"), serve("200 OK\r\nContent-Length: 2", "{}".toByteArray()) { fetch(it, null) })
+        assertEquals(FetchResult.Failed("離線"), fetch("http://127.0.0.1:1/", null))
+    }
+
+    private var lastRequest = ""
+
+    /** 只回答一次的迷你 HTTP 伺服器 */
+    private fun serve(head: String, body: ByteArray = ByteArray(0), call: (String) -> FetchResult): FetchResult =
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val t = thread {
+                server.accept().use { s ->
+                    lastRequest = s.getInputStream().bufferedReader().lineSequence().takeWhile { it.isNotEmpty() }.joinToString("\n")
+                    s.getOutputStream().run { write("HTTP/1.1 $head\r\nConnection: close\r\n\r\n".toByteArray()); write(body); flush() }
+                }
+            }
+            call("http://127.0.0.1:${server.localPort}/").also { t.join() }
+        }
+
     @Test fun settingsScreenOpens() {
         val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
         assertTrue(texts(activity.window.decorView).contains("還沒設定"))
@@ -85,8 +113,8 @@ class WidgetTest {
         val data = WidgetData.parse(json)
         val loaded = render("widget", Snapshot(url, data, "e", now), 280, 180)
         assertTrue(loaded.toString(), loaded.containsAll(listOf("王家・待辦 7", "🛒 牛奶", "✅ 繳停車費", "💰 12 月 NT$1,234.5｜NZ$30", "↻")))
-        val small = render("widget-offline", Snapshot(url, data, "e", now, error = "連不上網路"), 180, 120)
-        assertTrue(small.toString(), small.any { it.startsWith("⚠ 連不上網路") } && "✅ 繳停車費" !in small)
+        val small = render("widget-offline", Snapshot(url, data, "e", now, error = "離線"), 180, 120)
+        assertTrue(small.toString(), small.any { it.startsWith("⚠ 離線") } && "✅ 繳停車費" !in small)
         assertTrue(render("widget-empty", Snapshot(), 180, 120).single().startsWith("還沒設定"))
     }
 
