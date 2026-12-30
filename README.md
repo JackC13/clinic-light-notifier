@@ -33,6 +33,9 @@
 - 「AI 明天要帶什麼？」「幫我記週五要買牛奶和吐司」
 - 會參考群組的記事、提醒、看診進度來回答；支援 Claude 或 Gemini
 
+**📱 Android 桌面小工具（可選）**
+- 不用打開 LINE，在桌面就看得到待辦和這個月花費；做法見 [`android-widget/README.md`](android-widget/README.md)
+
 ## 需要什麼
 
 - 一個 LINE 官方帳號（免費）

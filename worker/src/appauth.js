@@ -171,7 +171,7 @@ export const __clearMemberCacheForTest = () => memberCache.clear();
  *   群組／多人聊天室：問 LINE 的成員資料 API（免費）。404＝不是成員（含已退出）；
  *   問不到（網路、5xx、429）先擋下請對方再試，不能因此放行
  */
-async function checkMember(env, chatId, user, now) {
+export async function checkMember(env, chatId, user, now) {
   const deny = (status, error) => ({ denied: { status, error } });
   if (chatId.startsWith("U")) return chatId === user.sub ? {} : deny(403, "not_member");
   const key = `${chatId}|${user.sub}`;

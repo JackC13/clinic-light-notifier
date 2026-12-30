@@ -103,6 +103,10 @@ export function parseCommand(raw, now = Date.now(), tz = DEFAULT_TZ) {
   // ── 公告（管理者專用；是不是管理者由 index.js 判斷，不是的話當作一般文字）──
   if (/^公告(?:\s|$)/.test(text)) return { cmd: "announce", text: text.replace(/^公告\s*/, "") };
 
+  // ── Android 桌面小工具的網址（管理者專用；跟公告一樣由 index.js 判斷）──
+  const wg = text.match(/^小工具(?:\s*(撤銷)?\s*#?(\d{1,4}))?$/);
+  if (wg) return wg[2] ? { cmd: "widget", action: wg[1] ? "revoke" : "create", n: parseInt(wg[2], 10) } : { cmd: "widget", action: "list" };
+
   // ── 授權管理（只有 ALLOWED_CHAT_IDS 的聊天室能用） ──
   if (text === "授權列表") return { cmd: "authList" };
   const ar = text.match(/^移除授權\s*#?(\d+)$/);

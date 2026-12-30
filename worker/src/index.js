@@ -27,6 +27,7 @@ import { insertNumbered, refWhere } from "./seq.js";
 import { appConfigured, appLink, PINNED_TTL_MS } from "./appauth.js";
 import { appPage } from "./appui.js";
 import { handleAppApi } from "./appapi.js";
+import { handleWidget, widgetCmd } from "./widget.js";
 import { MAX_NOTES_PER_CHAT, MAX_REMINDERS_PER_CHAT, MAX_REMIND_AHEAD, catOf, noteLabel, noteHist, deleteImages, cleanupNoteUndo } from "./notes.js";
 import { saveImage, measureImages } from "./storage.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
@@ -45,6 +46,7 @@ export default {
       return appPage(request, env);
     }
     if (url.pathname.startsWith("/app/api/")) return handleAppApi(request, env, ctx);
+    if (url.pathname === "/widget/v1") return handleWidget(request, env, ctx);
     const img = url.pathname.match(/^\/img\/([0-9a-f]{32}(?:_p)?)$/);
     if (request.method === "GET" && img) return serveImage(env, img[1]);
     if (request.method !== "POST" || url.pathname !== "/webhook") return new Response("Not found", { status: 404 });
@@ -111,8 +113,8 @@ async function handleEvent(event, env, origin, exec) {
       cmd = parseBulkDone(fixZhuyin(stripped)) ?? { cmd: "ai", text: stripped.trim() };
     } else {
       cmd = parseCommand(m.text, Date.now(), tz);
-      // 「公告」只有管理者能用；別人打的當作一般文字（不透露有這個指令）
-      if (cmd?.cmd === "announce" && !isAdmin(env, src.userId)) cmd = null;
+      // 「公告」「小工具」只有管理者能用；別人打的當作一般文字（不透露有這個指令）
+      if (["announce", "widget"].includes(cmd?.cmd) && !isAdmin(env, src.userId)) cmd = null;
       // 規則認不出、但看起來像要記的事：請 AI 判斷（群組、一對一都做；引用訊息的交給小弟）
       if (!cmd && !m.quotedMessageId && captureOptions(env) && looksLikeNote(m.text)) cmd = { cmd: "capture", text: m.text.trim() };
       // 一對一聊天：不是指令的話都交給 AI
@@ -206,6 +208,7 @@ async function runCommand(cmd, ctx) {
     case "authList": return authList(ctx);
     case "authRemove": return authRemove(cmd.id, ctx);
     case "announce": return announcePreview(cmd.text, ctx);
+    case "widget": return widgetCmd(cmd, ctx);
     case "help": return textMsg(ctx.canPush ? HELP : `${PUSH_OFF}\n\n${HELP}`, [quickText("☰ 選單", "選單"), quickText("📝 記事說明", "記事 說明"), quickText("💰 花費說明", "花費 說明")]);
     case "noteHelp": return textMsg(NOTE_HELP, [
       quickText("📝 看記事", "記事"), quickText("🛒 買什麼", "記事 買"), quickText("🎒 帶什麼", "記事 帶"),

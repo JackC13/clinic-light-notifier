@@ -105,6 +105,10 @@ export async function authRemove(id, ctx) {
     }
   }
   await db.batch(statements);
+  // 小工具金鑰也作廢：重新加入後要重新產生（還沒跑 migration 0018 時略過）
+  if (!familyChats(ctx.env).includes(r.chat_id)) {
+    await db.prepare("DELETE FROM widget_tokens WHERE chat_id = ?").bind(r.chat_id).run().catch((e) => console.error("widget_tokens:", e));
+  }
   const again = inviteCode(ctx.env) ? "\n對方知道邀請碼的話還能再加入，要擋掉請換 INVITE_CODE。" : "";
   return `🗑 已移除授權 ${describe(r)}${again}`;
 }
