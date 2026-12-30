@@ -3,8 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LOGIC } from "../src/applogic.js";
 import { appHtml } from "../src/appui.js";
+import { fmtMoney } from "../src/expenses.js";
 
-const { createPending, createTapGuard, createLocks, createRids } = new Function(`${LOGIC}; return { createPending, createTapGuard, createLocks, createRids };`)();
+const { createPending, createTapGuard, createLocks, createRids, filterGroup } = new Function(`${LOGIC}; return { createPending, createTapGuard, createLocks, createRids, filterGroup };`)();
 
 function setup(commit = async () => {}) {
   const timers = new Map(), sent = [], done = [], failed = [];
@@ -101,4 +102,25 @@ test("頁面的 script 可以解析（邏輯有嵌進去）", () => {
   assert.doesNotMatch(script, /__LOGIC__|\$\{/);
   new Function(script);
   for (const path of ["expenses", "report", "photos"]) assert.ok(script.includes(`"${path}?hide="`), `${path} 要帶著等待刪除的花費`);
+});
+
+test("filterGroup：只算那個分類、那個幣別；等著刪除的不算；金額格式跟伺服器一致", () => {
+  const e = (id, category, currency, cents, date, who) => ({ id, category, currency, cents, date, who });
+  const entries = [
+    e(1, "food", "AUD", 123450, "2026-12-05", "Jack"), e(2, "food", "AUD", 5, "2026-12-01", "Amy"), e(3, "food", "AUD", 1000, "2026-12-05", "Amy"),
+    e(4, "food", "TWD", 9900, "2026-12-05", "Jack"), e(5, "kids", "AUD", 700, "2026-12-05", "Jack"), e(6, "food", "AUD", 8800, "2026-12-02", "Jack"),
+  ];
+  const g = { currency: "AUD", label: "澳幣", cents: 125155, money: "A$1,251.55", count: 4, days: [], people: [],
+    categories: [{ key: "food", cents: 124455, money: "A$1,244.55", count: 3 }, { key: "kids", cents: 700, money: "A$7", count: 1 }] };
+  const r = filterGroup(g, entries, "food", (x) => x.id === 6);
+  assert.deepEqual([r.cents, r.money, r.count], [124455, "A$1,244.55", 3]);
+  assert.deepEqual(r.days.map((x) => [x.day, x.money, x.count]), [["2026-12-01", "A$0.05", 1], ["2026-12-05", "A$1,244.5", 2]]);
+  assert.deepEqual(r.people.map((x) => [x.name, x.money]), [["Jack", "A$1,234.5"], ["Amy", "A$10.05"]]);
+  assert.equal(r.categories, g.categories);
+  const none = filterGroup(g, entries, "medical", () => false);
+  assert.deepEqual([none.money, none.count, none.days, none.people], ["A$0", 0, [], []]);
+  for (const cur of [null, "TWD", "JPY", "THB"]) for (const cents of [5, 50, 1200, 123456789]) {
+    const one = filterGroup({ currency: cur || "", money: fmtMoney(99, cur), categories: [] }, [e(1, "food", cur || "", cents, "d", "w")], "food", () => false);
+    assert.equal(one.days[0].money, fmtMoney(cents, cur));
+  }
 });
