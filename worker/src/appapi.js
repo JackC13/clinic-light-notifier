@@ -85,7 +85,7 @@ function parseDate(v, { now, tz }) {
 // ───────────────────────── 資料 ─────────────────────────
 
 // 群組名稱存在 kv（每個聊天室一列）：過期先用舊的、背景再問 LINE，不讓畫面等
-async function cachedChatName(ctx) {
+export async function cachedChatName(ctx) {
   const db = ctx.env.DB, key = `chatname:${ctx.chatId}`;
   const row = await db.prepare("SELECT value, updated_at FROM kv WHERE key = ?").bind(key).first();
   if (row && ctx.now - row.updated_at < CHAT_NAME_TTL) return row.value;

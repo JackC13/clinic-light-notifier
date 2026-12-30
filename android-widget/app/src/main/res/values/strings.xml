@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">家庭小工具</string>
+    <string name="widget_name">待辦與花費</string>
+    <string name="widget_description">一個 LINE 聊天室的待辦、購物清單和這個月花費</string>
+</resources>

@@ -15,10 +15,10 @@ const MAX_PUSHES = 40;                        // 一次確認最多推幾次，�
 export const isAdmin = (env, userId) => Boolean(env.ADMIN_USER_ID) && Boolean(userId) && userId === env.ADMIN_USER_ID;
 
 const mask = (id) => `…${id.slice(-6)}`;
-const kindOf = (id) => (id.startsWith("C") ? "群組" : id.startsWith("R") ? "多人聊天室" : "個人");
+export const chatKind = (id) => (id.startsWith("C") ? "群組" : id.startsWith("R") ? "多人聊天室" : "個人");
 
 /** 所有授權聊天室：家人 ∪ 受邀（去重），附上受邀時記下的名稱 */
-async function targets(env) {
+export async function authorizedChats(env) {
   const out = new Map(familyChats(env).map((id) => [id, { id, label: null }]));
   try {
     const { results } = await env.DB.prepare("SELECT chat_id, label FROM invited_chats ORDER BY id").all();
@@ -50,7 +50,7 @@ export async function announcePreview(text, ctx) {
   if (!body) return "📢 公告：發送訊息給所有授權的聊天室\n\n格式：公告 內文（可以多行）\n會先出預覽，按「確定發送」才會真的送出。";
   if (body.length > MAX_TEXT) return `❌ 公告太長了（${body.length} 字，上限 ${MAX_TEXT}）`;
 
-  const list = await targets(env);
+  const list = await authorizedChats(env);
   if (!list.length) return "❌ 沒有任何授權的聊天室可以發送";
   const chunks = splitText(body);
 
@@ -72,7 +72,7 @@ export async function announcePreview(text, ctx) {
   const lines = [
     `📢 公告預覽（會推播給 ${list.length} 個聊天室）`,
     "",
-    ...info.map((x) => `・${kindOf(x.id)}${x.name ? `「${x.name}」` : ""} ${mask(x.id)}｜${x.count ?? "?"} 人`),
+    ...info.map((x) => `・${chatKind(x.id)}${x.name ? `「${x.name}」` : ""} ${mask(x.id)}｜${x.count ?? "?"} 人`),
     "",
     `預估用掉 ${cost}${unknown ? "+" : ""} 則推播額度（${known}${unknown ? `+${unknown} 個查不到人數` : ""} 人${chunks.length > 1 ? ` × ${chunks.length} 則` : ""}）`,
   ];
@@ -130,7 +130,7 @@ export async function announceAnswer(d, ctx) {
   const failed = results.filter((r) => !r.ok);
   await logHistory(ctx, [{ kind: "announce", action: "send", text: `${text.replace(/\s+/g, " ")}（${sent.length}/${results.length}）` }]);
   const lines = [`📢 公告已發送：成功 ${sent.length}、失敗 ${failed.length}`];
-  if (sent.length) lines.push("", ...sent.map((r) => `✅ ${kindOf(r.id)} ${mask(r.id)}`));
-  if (failed.length) lines.push("", ...failed.map((r) => `❌ ${kindOf(r.id)} ${mask(r.id)}｜${r.why}`));
+  if (sent.length) lines.push("", ...sent.map((r) => `✅ ${chatKind(r.id)} ${mask(r.id)}`));
+  if (failed.length) lines.push("", ...failed.map((r) => `❌ ${chatKind(r.id)} ${mask(r.id)}｜${r.why}`));
   return lines.join("\n");
 }
