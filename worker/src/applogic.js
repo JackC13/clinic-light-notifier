@@ -80,4 +80,35 @@ export const LOGIC = String.raw`
       allow: function () { var ok = !start || !bad; start = null; bad = false; return ok; }
     };
   }
+
+  // 月報只看一個分類：回傳跟原本幣別統計同樣形狀的一包（categories 維持全部，圖例還要用）。
+  // 總額、筆數用伺服器算好的分類統計（整個月都準）；每天、每個人由明細加總（明細最多 400 筆）。
+  // isOff(entry)：等著刪除的不算。金額前面的幣別符號沿用伺服器給的，不另外維護一份對照表。
+  function filterGroup(g, entries, key, isOff) {
+    var prefix = g.money.replace(/[0-9][0-9,.]*$/, "");
+    function money(cents) {
+      var frac = cents % 100;
+      return prefix + String(Math.trunc(cents / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",") +
+        (frac ? "." + String(frac).padStart(2, "0").replace(/0$/, "") : "");
+    }
+    var total = g.categories.filter(function (c) { return c.key === key; })[0] || { cents: 0, money: money(0), count: 0 };
+    var days = new Map(), people = new Map();
+    function bump(map, k, cents) { var e = map.get(k) || { cents: 0, count: 0 }; e.cents += cents; e.count++; map.set(k, e); }
+    entries.forEach(function (x) {
+      if (x.category !== key || x.currency !== g.currency || isOff(x)) return;
+      bump(days, x.date, x.cents); bump(people, x.who, x.cents);
+    });
+    function rows(map, name) {
+      return Array.from(map.entries()).map(function (p) {
+        var r = { cents: p[1].cents, count: p[1].count, money: money(p[1].cents) };
+        r[name] = p[0];
+        return r;
+      });
+    }
+    return {
+      currency: g.currency, label: g.label, cents: total.cents, money: total.money, count: total.count, categories: g.categories,
+      days: rows(days, "day").sort(function (a, b) { return a.day < b.day ? -1 : 1; }),
+      people: rows(people, "name").sort(function (a, b) { return b.cents - a.cents; })
+    };
+  }
 `;
