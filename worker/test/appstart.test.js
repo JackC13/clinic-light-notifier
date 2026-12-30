@@ -529,3 +529,87 @@ test("更新中提示：快速讀完不出現；讀取失敗換成紅色失敗�
   click(byText(q, "再試一次")); await settle();
   assert.equal(toastText(q), "已更新");
 });
+
+// ───────────── 月報：點分類只看那一類 ─────────────
+
+const CATS = [{ key: "food", icon: "🍽", name: "餐飲" }, { key: "kids", icon: "🍼", name: "小孩" }, { key: "other", icon: "📦", name: "其他" }];
+const spent = (id, title, category, currency, cents, money, date = "2026-12-05", who = "Jack") => ({ id, num: id, title, category, currency, cents, money, date, who, today: false });
+const total = (currency, label, cents, money, count, categories) => ({ currency, label, cents, money, count, categories, days: [{ day: "2026-12-05", cents, money, count }], people: [{ name: "Jack", cents, money, count }] });
+const REPORT = {
+  month: "2026-12", earliest: "2026-11", count: 4, truncated: false, photoDays: {},
+  entries: [spent(1, "午餐", "food", "AUD", 1500, "A$15"), spent(2, "晚餐", "food", "AUD", 2500, "A$25", "2026-12-06", "Amy"), spent(3, "尿布", "kids", "AUD", 3000, "A$30"), spent(4, "便當", "food", "TWD", 10000, "NT$100")],
+  currencies: [
+    total("AUD", "澳幣", 7000, "A$70", 3, [{ key: "food", cents: 4000, money: "A$40", count: 2 }, { key: "kids", cents: 3000, money: "A$30", count: 1 }]),
+    total("TWD", "台幣", 10000, "NT$100", 1, [{ key: "food", cents: 10000, money: "NT$100", count: 1 }]),
+  ],
+};
+async function openReport(report = () => REPORT, later) {
+  const p = await open(new Map(), (path) => {
+    if (path.startsWith("boot")) return [200, { me: { ...ME, expenseCategories: CATS }, data: { notes: [] } }];
+    if (path.startsWith("report")) return [200, structuredClone(report(path))];
+    return [200, {}];
+  }, FAMILY, later);
+  click(nav(p, "📊月報")); await settle();
+  return p;
+}
+const catBtn = (p, key) => p.body.find((e) => e.attrs["data-cat"] === key);
+const picked = (p) => { const out = []; const walk = (e) => { if ("data-cat" in e.attrs && e.attrs["aria-pressed"] === "true") out.push(e.attrs["data-cat"]); e.children.forEach(walk); }; walk(p.body); return out; };
+const listed = (p) => { const out = []; const walk = (e) => { if (/^exp( |$)/.test(e.className)) out.push(e.children[0].children[0].textContent); e.children.forEach(walk); }; walk(p.body); return out; };
+const bigOf = (p) => p.body.find((e) => e.className === "big");
+const summary = (p) => bigOf(p).parent.textContent;
+const ALL = ["🍽 午餐", "🍽 晚餐", "🍼 尿布", "🍽 便當"];
+
+test("月報：點分類只看那一類（明細、總額、每天、每個人），不再問伺服器；再點一次或點「全部」取消", async () => {
+  const p = await openReport();
+  assert.deepEqual([listed(p), picked(p), bigOf(p).textContent], [ALL, [""], "A$70"]);
+  const asked = p.calls.length;
+
+  click(catBtn(p, "food"));
+  assert.deepEqual([listed(p), picked(p)], [["🍽 午餐", "🍽 晚餐", "🍽 便當"], ["food"]]);
+  assert.match(summary(p), /餐飲A\$402 筆　另有 NT\$100/);
+  const people = p.body.find((e) => e.tag === "h3" && e.textContent.startsWith("👤")).parent.textContent;
+  assert.match(people, /AmyA\$25.*JackA\$15/);
+  click(catBtn(p, "food"));
+  assert.deepEqual([listed(p), picked(p), bigOf(p).textContent], [ALL, [""], "A$70"]);
+
+  click(catBtn(p, "kids"));
+  assert.deepEqual(listed(p), ["🍼 尿布"]);
+  assert.doesNotMatch(summary(p), /另有/);                    // 台幣沒有這個分類
+  click(catBtn(p, ""));
+  assert.deepEqual([listed(p), picked(p)], [ALL, [""]]);
+  assert.equal(p.calls.length, asked);
+  assert.match(appHtml(makeEnv()), /\.legend button\{[^}]*min-height:44px/);
+});
+
+test("月報：選了分類再換幣別、換月份都留著；那邊沒有這個分類顯示 0，選到的仍看得到", async () => {
+  const p = await openReport((path) => (path.includes("month=2026-11") ? { ...REPORT, month: "2026-11", entries: [], currencies: [] } : REPORT));
+  click(catBtn(p, "kids"));
+  click(byText(p, "台幣 NT$100"));
+  assert.deepEqual([bigOf(p).textContent, picked(p)], ["NT$0", ["kids"]]);
+  assert.match(summary(p), /0 筆　另有 A\$30/);
+  click(byLabel(p, "上個月")); await settle();
+  assert.match(p.text(), /這個月還沒有花費/);
+  click(byLabel(p, "下個月")); await settle();
+  assert.deepEqual([listed(p), picked(p)], [["🍼 尿布"], ["kids"]]);
+});
+
+test("月報：篩選中按刪除，那筆劃掉、不算進每個人，重讀後仍在篩選；復原就回來", async () => {
+  const less = { ...REPORT, currencies: [total("AUD", "澳幣", 5500, "A$55", 2, [{ key: "kids", cents: 3000, money: "A$30", count: 1 }, { key: "food", cents: 2500, money: "A$25", count: 1 }]), REPORT.currencies[1]] };
+  const p = await openReport((path) => (/hide=1(&|$)/.test(path) ? less : REPORT), []);
+  click(catBtn(p, "food"));
+  click(byLabel(p, "編輯：午餐"));
+  click(byText(p, "🗑 刪除")); await settle();
+  assert.ok(p.calls.some((c) => c.startsWith("report?hide=1")));
+  assert.deepEqual([listed(p), picked(p), bigOf(p).textContent], [["🍽 午餐", "🍽 晚餐", "🍽 便當"], ["food"], "A$25"]);
+  assert.ok(byLabel(p, "編輯：午餐").parent.classList.contains("gone"));
+  assert.doesNotMatch(p.body.find((e) => e.tag === "h3" && e.textContent.startsWith("👤")).parent.textContent, /Jack/);
+  click(byLabel(p, "復原：午餐")); await settle();
+  assert.deepEqual([bigOf(p).textContent, picked(p)], ["A$40", ["food"]]);
+});
+
+test("月報：明細超過 400 筆時，分類總額仍是整個月，並說明每天、每個人只算到列出的明細", async () => {
+  const p = await openReport(() => ({ ...REPORT, truncated: true, currencies: [total("AUD", "澳幣", 99000, "A$990", 500, [{ key: "food", cents: 99000, money: "A$990", count: 500 }])] }));
+  click(catBtn(p, "food"));
+  assert.equal(bigOf(p).textContent, "A$990");
+  assert.match(p.text(), /每天、每個人也只算到這些；上面的餐飲總額是整個月/);
+});
