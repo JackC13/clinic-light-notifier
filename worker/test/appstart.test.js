@@ -532,7 +532,7 @@ test("更新中提示：快速讀完不出現；讀取失敗換成紅色失敗�
 
 // ───────────── 月報：點分類只看那一類 ─────────────
 
-const CATS = [{ key: "food", icon: "🍽", name: "餐飲" }, { key: "kids", icon: "🍼", name: "小孩" }, { key: "other", icon: "📦", name: "其他" }];
+const CATS = [{ key: "food", icon: "🍽", name: "餐飲" }, { key: "kids", icon: "🍼", name: "小孩" }, { key: "transport", icon: "🚗", name: "交通" }, { key: "other", icon: "📦", name: "其他" }];
 const spent = (id, title, category, currency, cents, money, date = "2026-12-05", who = "Jack") => ({ id, num: id, title, category, currency, cents, money, date, who, today: false });
 const total = (currency, label, cents, money, count, categories) => ({ currency, label, cents, money, count, categories, days: [{ day: "2026-12-05", cents, money, count }], people: [{ name: "Jack", cents, money, count }] });
 const REPORT = {
@@ -573,7 +573,7 @@ test("月報：點分類只看那一類（明細、總額、每天、每個人�
   assert.deepEqual([listed(p), picked(p), bigOf(p).textContent], [ALL, [""], "A$70"]);
 
   click(catBtn(p, "kids"));
-  assert.deepEqual(listed(p), ["🍼 尿布"]);
+  assert.deepEqual([listed(p), picked(p)], [["🍼 尿布"], ["kids"]]);
   assert.doesNotMatch(summary(p), /另有/);                    // 台幣沒有這個分類
   click(catBtn(p, ""));
   assert.deepEqual([listed(p), picked(p)], [ALL, [""]]);
@@ -612,4 +612,53 @@ test("月報：明細超過 400 筆時，分類總額仍是整個月，並說明
   click(catBtn(p, "food"));
   assert.equal(bigOf(p).textContent, "A$990");
   assert.match(p.text(), /每天、每個人也只算到這些；上面的餐飲總額是整個月/);
+});
+
+// 四個分類：選三個時仍有一個沒選到
+const MULTI = {
+  ...REPORT, count: 6,
+  entries: [...REPORT.entries, spent(5, "公車", "transport", "AUD", 450, "A$4.5"), spent(6, "雜物", "other", "AUD", 100, "A$1", "2026-12-06", "Amy")],
+  currencies: [
+    total("AUD", "澳幣", 7550, "A$75.5", 5, [...REPORT.currencies[0].categories, { key: "transport", cents: 450, money: "A$4.5", count: 1 }, { key: "other", cents: 100, money: "A$1", count: 1 }]),
+    REPORT.currencies[1],
+  ],
+};
+
+test("月報複選：一個一個加上、總額相加、再點只取消那一個；全取消等於全部", async () => {
+  const p = await openReport(() => MULTI);
+  const asked = p.calls.length;
+  click(catBtn(p, "kids")); click(catBtn(p, "food"));
+  assert.deepEqual([listed(p), picked(p), bigOf(p).textContent], [["🍽 午餐", "🍽 晚餐", "🍼 尿布", "🍽 便當"], ["food", "kids"], "A$70"]);
+  assert.match(summary(p), /🍽 餐飲、🍼 小孩A\$703 筆　另有 NT\$100/);          // 順序固定，不跟點的先後變
+  click(catBtn(p, "transport"));
+  assert.deepEqual([picked(p), bigOf(p).textContent], [["food", "kids", "transport"], "A$74.5"]);
+  assert.match(p.text(), /每天・已選 3 類/);
+  assert.doesNotMatch(listed(p).join(), /雜物/);
+
+  click(catBtn(p, "food"));                                     // 只取消這一個
+  assert.deepEqual([listed(p), picked(p), bigOf(p).textContent], [["🍼 尿布", "🚗 公車"], ["kids", "transport"], "A$34.5"]);
+  click(catBtn(p, "kids")); click(catBtn(p, "transport"));      // 一個都沒選＝全部
+  assert.deepEqual([listed(p).length, picked(p), bigOf(p).textContent], [6, [""], "A$75.5"]);
+  assert.equal(p.calls.length, asked);
+});
+
+test("月報複選：點「全部」一次清掉；沒選時點「全部」不變；選到的有打勾樣式", async () => {
+  const p = await openReport(() => MULTI);
+  click(catBtn(p, "food")); click(catBtn(p, "kids")); click(catBtn(p, ""));
+  assert.deepEqual([listed(p).length, picked(p), bigOf(p).textContent], [6, [""], "A$75.5"]);
+  click(catBtn(p, ""));
+  assert.deepEqual([listed(p).length, picked(p)], [6, [""]]);
+  assert.equal(catBtn(p, "food").children[0].textContent, "✓");
+  assert.match(appHtml(makeEnv()), /\.legend button\[aria-pressed=true\] i\{background:var\(--dot\);color:#fff\}/);
+});
+
+test("月報複選：換到只有其中一類的幣別，總額只算有的，另一類仍列出來且可以取消", async () => {
+  const p = await openReport(() => MULTI);
+  click(catBtn(p, "food")); click(catBtn(p, "kids"));
+  click(byText(p, "台幣 NT$100"));
+  assert.deepEqual([bigOf(p).textContent, picked(p)], ["NT$100", ["food", "kids"]]);
+  assert.match(catBtn(p, "kids").textContent, /NT\$0$/);
+  assert.match(summary(p), /另有 A\$70/);
+  click(catBtn(p, "kids"));
+  assert.deepEqual(picked(p), ["food"]);
 });

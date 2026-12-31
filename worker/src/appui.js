@@ -161,8 +161,9 @@ label.f{display:block;font-size:13px;color:var(--muted);margin:14px 2px 6px}
 .legend button{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 10px;border:1px solid transparent;border-radius:10px;background:none;text-align:left;touch-action:manipulation}
 .legend button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg);font-weight:700}
 .legend span{flex:1;min-width:0}
-.legend i{flex:none;width:10px;height:10px;border-radius:50%;display:block}
-.legend i.all{background:none;border:2px solid var(--muted)}
+.legend i{flex:none;width:22px;height:22px;border-radius:6px;border:2px solid var(--dot);display:grid;place-items:center;color:transparent;font-style:normal;font-size:14px;line-height:1;font-weight:700}
+.legend i.all{--dot:var(--accent);border-radius:50%}
+.legend button[aria-pressed=true] i{background:var(--dot);color:#fff}
 .legend small{color:var(--muted)}
 .legend b{text-align:right;font-weight:600}
 .chart{touch-action:manipulation;cursor:pointer;outline:none;border-radius:8px}
@@ -319,7 +320,7 @@ __LOGIC__
   var S = { notes: null, tab: "all", editing: null, expenses: null, sheet: false,
     report: null, rm: null, edit: null, photos: null, pm: null, upload: null, scrollDay: null,
     recentOpen: false, recent: null, failed: null };
-  var R = { cur: null, day: null, cat: null, more: false };      // 月報：選到的幣別、點到的那天、只看哪個分類（null＝全部；換月份、換幣別都留著）
+  var R = { cur: null, day: null, cats: [], more: false };      // 月報：選到的幣別、點到的那天、只看哪些分類（可複選，空的＝全部；換月份、換幣別都留著）
 
   // ── API ──
   var ERR = {
@@ -1047,10 +1048,12 @@ __LOGIC__
     }
     var whole = d.currencies.filter(function (c) { return c.currency === R.cur; })[0] || d.currencies[0];
     R.cur = whole.currency;
-    // 只看一個分類：資料都已經在手機上，不用再問伺服器；每種幣別各自篩
-    var narrow = function (c) { return R.cat ? filterGroup(c, d.entries, R.cat, function (x) { return pend.has("expense:" + x.id); }) : c; };
-    var g = narrow(whole), cat = R.cat && expCatOf(R.cat);
-    var only = cat ? "・" + cat.icon + " " + cat.name : "";
+    // 只看選到的分類（可複選）：資料都已經在手機上，不用再問伺服器；每種幣別各自篩
+    var narrow = function (c) { return R.cats.length ? filterGroup(c, d.entries, R.cats, function (x) { return pend.has("expense:" + x.id); }) : c; };
+    var g = narrow(whole), picked = R.cats.map(expCatOf);
+    var names = picked.map(function (c) { return c.icon + " " + c.name; }).join("、");
+    var only = !picked.length ? "" : "・" + (picked.length > 2 ? "已選 " + picked.length + " 類" : names);     // 標題放不下太多，完整的列在最上面
+    var what = !picked.length ? "" : picked.length > 1 ? "所選分類的" : picked[0].name;
 
     // 幣別不相加：每種幣別各自統計，這裡切換
     if (d.currencies.length > 1) {
@@ -1060,11 +1063,11 @@ __LOGIC__
       })));
     }
     var others = d.currencies.filter(function (c) { return c !== whole; }).map(narrow).filter(function (c) { return c.count; }).map(function (c) { return c.money; });
-    main.appendChild(h("div", { class: "box" }, h("h3", { text: "這個月" + (d.currencies.length > 1 ? "（" + g.label + "）" : "") + only }),
+    main.appendChild(h("div", { class: "box" }, h("h3", { text: "這個月" + (d.currencies.length > 1 ? "（" + g.label + "）" : "") + (names ? "・" + names : "") }),
       h("div", { class: "big", text: g.money }),
       h("div", { class: "dim", text: g.count + " 筆" + (others.length ? "　另有 " + others.join("、") : "") })));
 
-    main.appendChild(h("div", { class: "box" }, h("h3", { text: "分類（點一個只看它）" }), categoryChart(whole, g)));
+    main.appendChild(h("div", { class: "box" }, h("h3", { text: "分類（點了只看它，可以複選）" }), categoryChart(whole, g)));
     main.appendChild(h("div", { class: "box" }, h("h3", { text: "每天" + only }), dayChart(g, d)));
     if (g.people.length) {
       var top = g.people[0].cents || 1;
@@ -1074,12 +1077,12 @@ __LOGIC__
       })));
     }
 
-    var list = d.entries.filter(function (x) { return (!R.day || x.date === R.day) && (!R.cat || x.category === R.cat); });
+    var list = d.entries.filter(function (x) { return (!R.day || x.date === R.day) && (!R.cats.length || R.cats.indexOf(x.category) >= 0); });
     if (R.day) {
       var n = d.photoDays[R.day] || 0;
       var kept = list.filter(function (x) { return !pend.has("expense:" + x.id); }).length;
       main.appendChild(h("div", { class: "box daybox" }, h("h3", { text: dayText(R.day) }),
-        h("div", { text: kept ? kept + " 筆" + (cat ? cat.name : "") + "花費" : "這天沒有" + (cat ? cat.name : "") + "花費" }),
+        h("div", { text: kept ? kept + " 筆" + what + "花費" : "這天沒有" + what + "花費" }),
         h("div", { class: "row" }, h("span", { text: "📷 " + (n ? n + " 張照片／單據" : "這天沒有照片") }),
           n ? h("button", { class: "link", onclick: function () { openPhotos(R.day); }, text: "看照片 ›" }) : null),
         h("button", { class: "btn ghost wide", onclick: function () { R.day = null; keepScroll(renderReport); }, text: "看整個月" })));
@@ -1089,22 +1092,22 @@ __LOGIC__
     if (!R.more && list.length > ENTRY_PAGE) {
       main.appendChild(h("button", { class: "more", onclick: function () { R.more = true; keepScroll(renderReport); }, text: "顯示其餘 " + (list.length - ENTRY_PAGE) + " 筆" }));
     }
-    if (cat && !list.length && !R.day) main.appendChild(h("p", { class: "dim", text: "沒有" + cat.name + "的花費。" }));
-    if (d.truncated && cat) main.appendChild(h("p", { class: "dim", text: "明細只有這個月最近 " + d.entries.length + " 筆，每天、每個人也只算到這些；上面的" + cat.name + "總額是整個月。" }));
+    if (what && !list.length && !R.day) main.appendChild(h("p", { class: "dim", text: "沒有" + what + "花費。" }));
+    if (d.truncated && what) main.appendChild(h("p", { class: "dim", text: "明細只有這個月最近 " + d.entries.length + " 筆，每天、每個人也只算到這些；上面的" + what + "總額是整個月。" }));
     else if (d.truncated && !R.day) main.appendChild(h("p", { class: "dim", text: "明細只列出最近 " + d.entries.length + " 筆；上面的統計是整個月。" }));
     frame("花費月報", main, S.edit ? expenseSheet(S.edit) : null);
   }
 
   function expCatOf(k) { return cfg.expenseCategories.filter(function (c) { return c.key === k; })[0] || cfg.expenseCategories[cfg.expenseCategories.length - 1]; }
 
-  // 圓環一直是整個月（沒選到的變淡）；圖例每一列是按鈕：點了只看那個分類，再點一次或點「全部」取消
+  // 圓環一直是整個月（沒選到的變淡）；圖例每一列是按鈕：點一下選、再點一下取消，可以同時選好幾個；「全部」一次清掉
   function categoryChart(g, shown) {
     var C = 2 * Math.PI * 44, acc = 0;
     var svg = svgEl("svg", { viewBox: "0 0 120 120", role: "img", "aria-label": "分類比例" });
     svg.appendChild(svgEl("circle", { cx: 60, cy: 60, r: 44, fill: "none", "stroke-width": 22, style: "stroke:var(--line)" }));
     g.categories.forEach(function (c) {
       var len = C * c.cents / g.cents;
-      svg.appendChild(svgEl("circle", { cx: 60, cy: 60, r: 44, fill: "none", "stroke-width": 22, stroke: colorOf(c.key), opacity: R.cat && R.cat !== c.key ? 0.2 : 1,
+      svg.appendChild(svgEl("circle", { cx: 60, cy: 60, r: 44, fill: "none", "stroke-width": 22, stroke: colorOf(c.key), opacity: R.cats.length && R.cats.indexOf(c.key) < 0 ? 0.2 : 1,
         "stroke-dasharray": len.toFixed(2) + " " + (C - len).toFixed(2), "stroke-dashoffset": (-acc).toFixed(2), transform: "rotate(-90 60 60)" }));
       acc += len;
     });
@@ -1112,22 +1115,27 @@ __LOGIC__
     t.textContent = shown.count + " 筆";
     svg.appendChild(t);
     function pick(key) {
-      R.cat = R.cat === key ? null : key; R.more = false;
+      // 照設定的分類順序排，標題的順序才不會跟著點的先後變
+      R.cats = key ? cfg.expenseCategories.map(function (c) { return c.key; }).filter(function (k) { return (k === key) !== (R.cats.indexOf(k) >= 0); }) : [];
+      R.more = false;
       keepScroll(renderReport);
       var again = document.querySelector('[data-cat="' + (key || "") + '"]'); if (again) again.focus({ preventScroll: true });
     }
-    function row(key, dot, name, small, money) {
-      return h("button", { type: "button", "data-cat": key || "", "aria-pressed": R.cat === key ? "true" : "false", onclick: function () { pick(key); } },
-        dot, h("span", null, name, small ? h("small", { text: " " + small }) : null), h("b", { text: money }));
+    function row(key, name, small, money) {
+      var on = key ? R.cats.indexOf(key) >= 0 : !R.cats.length;
+      return h("button", { type: "button", "data-cat": key || "", "aria-pressed": on ? "true" : "false", onclick: function () { pick(key); } },
+        h("i", { class: key ? null : "all", style: key ? "--dot:" + colorOf(key) : null, "aria-hidden": "true", text: "✓" }), h("span", null, name, small ? h("small", { text: " " + small }) : null), h("b", { text: money }));
     }
-    var legend = h("div", { class: "legend", role: "group", "aria-label": "只看一個分類" },
-      row(null, h("i", { class: "all", "aria-hidden": "true" }), "全部", "", g.money));
+    var legend = h("div", { class: "legend", role: "group", "aria-label": "只看選到的分類，可以複選" },
+      row(null, "全部", "", g.money));
     var list = g.categories;
     // 換了月份或幣別後這個分類剛好沒有花費：還是列出來，看得到現在選的是什麼
-    if (R.cat && !list.some(function (c) { return c.key === R.cat; })) list = list.concat([{ key: R.cat, cents: 0, money: shown.money }]);
+    R.cats.forEach(function (k) {
+      if (!list.some(function (c) { return c.key === k; })) list = list.concat([{ key: k, cents: 0, money: filterGroup(g, [], [k]).money }]);
+    });
     list.forEach(function (c) {
       var cat = expCatOf(c.key);
-      legend.appendChild(row(c.key, h("i", { style: "background:" + colorOf(c.key), "aria-hidden": "true" }), cat.icon + " " + cat.name, Math.round(1000 * c.cents / g.cents) / 10 + "%", c.money));
+      legend.appendChild(row(c.key, cat.icon + " " + cat.name, Math.round(1000 * c.cents / g.cents) / 10 + "%", c.money));
     });
     return h("div", { class: "donut" }, svg, legend);
   }
