@@ -31,9 +31,9 @@ data class WidgetData(
             )
         }
 
-        private val URL = Regex("""https://[^/\s?#@]+/widget/v1\?t=[0-9a-f]{64}""")
+        private val URL = Regex("""(https://[^/\s?#@]+)/widget/(?:v1|setup)\?t=([0-9a-f]{64})(?![0-9a-f])""")
 
-        /** 從貼上的文字裡找出小工具網址；找不到回傳 null */
-        fun findUrl(text: String): String? = URL.find(text)?.value
+        /** 從文字裡找出小工具網址（貼上安裝頁的連結也可以）；找不到回傳 null */
+        fun findUrl(text: String): String? = URL.find(text)?.destructured?.let { (host, token) -> "$host/widget/v1?t=$token" }
     }
 }

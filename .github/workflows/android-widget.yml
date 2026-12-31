@@ -1,9 +1,14 @@
 name: Android 小工具
 
-# 只有 android-widget/ 有變更才跑；在 GitHub 的機器上編譯，自己的電腦不用裝 Android SDK
+# 只有 android-widget/ 有變更才跑；在 GitHub 的機器上編譯，自己的電腦不用裝 Android SDK。
+# main 有變更時，把 APK 發佈到固定網址（安裝頁的下載按鈕指到這裡）：
+#   https://github.com/JackC13/clinic-light-notifier/releases/download/widget-latest/family-widget.apk
 on:
   workflow_dispatch:
   pull_request:
+    paths: ["android-widget/**", ".github/workflows/android-widget.yml"]
+  push:
+    branches: [main]
     paths: ["android-widget/**", ".github/workflows/android-widget.yml"]
 
 permissions:
@@ -13,10 +18,11 @@ jobs:
   # 測試和編譯互不相干，分開同時跑
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { task: testDebugUnitTest, artifact: test-report, path: "android-widget/app/build/screenshots/\nandroid-widget/app/build/reports/tests/" }
-          - { task: assembleDebug, artifact: family-widget, path: "android-widget/app/build/outputs/apk/debug/*.apk" }
+          - { task: assembleRelease, artifact: family-widget, path: android-widget/app/build/outputs/apk/release/family-widget.apk }
     name: ${{ matrix.task }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -30,10 +36,54 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+      # 固定簽章只在 main 用（secret WIDGET_KEYSTORE_BASE64，做法見 android-widget/README.md）。
+      # 沒設定、或是 PR：臨時產生一把，能安裝，但不能蓋過別次編譯的版本
+      - name: Signing key
+        if: matrix.task == 'assembleRelease'
+        env:
+          KEYSTORE: ${{ github.ref == 'refs/heads/main' && secrets.WIDGET_KEYSTORE_BASE64 || '' }}
+        run: |
+          file="$RUNNER_TEMP/widget.p12"
+          if [ -n "$KEYSTORE" ]; then
+            printf %s "$KEYSTORE" | base64 -d > "$file"
+          else
+            echo "::notice::沒有使用固定簽章，更新時手機要先移除舊版"
+            ./make-keystore.sh "$file"
+          fi
+          echo "WIDGET_KEYSTORE=$file" >> "$GITHUB_ENV"
+          echo "WIDGET_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
       - run: ./gradlew --no-daemon --max-workers=4 ${{ matrix.task }}
+      - name: Verify signature
+        if: matrix.task == 'assembleRelease'
+        run: |
+          cd app/build/outputs/apk/release && mv app-release.apk family-widget.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs family-widget.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ${{ matrix.artifact }}
           if-no-files-found: ignore
           path: ${{ matrix.path }}
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency: widget-publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: family-widget
+      - name: Publish APK
+        run: |
+          notes="Android 桌面小工具最新版（1.$GITHUB_RUN_NUMBER，$GITHUB_SHA）。安裝方式：在 LINE 輸入「小工具」。"
+          gh release view widget-latest >/dev/null 2>&1 ||
+            gh release create widget-latest --target "$GITHUB_SHA" --latest=false --title "Android 小工具" --notes "$notes"
+          gh release upload widget-latest family-widget.apk --clobber
+          gh release edit widget-latest --notes "$notes"

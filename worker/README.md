@@ -436,7 +436,7 @@ npm run deploy
 | 指令 | 說明 |
 |---|---|
 | `小工具` | 列出你自己也在裡面的聊天室和編號 |
-| `小工具 2` | 產生第 2 個聊天室的網址；再打一次會換新的，舊的立刻失效 |
+| `小工具 2` | 回一個安裝連結（下載 App、自動設定都在那一頁）；再打一次會換新的，舊的立刻失效，手機要重新設定 |
 | `小工具 撤銷 2` | 撤銷 |
 
 **端點** `GET /widget/v1?t=<金鑰>`（唯讀）：
@@ -452,6 +452,13 @@ npm run deploy
 - 沒變就回 `304`（ETag）；每把金鑰每分鐘約 30 次，超過回 `429`。30 分鐘更新一次＝一天 48 次請求，不推播。
 - 小程式按「完成／刪除」後有 5 秒可以取消，這 5 秒只存在那支手機的畫面上，伺服器還不知道；送出後小工具下次更新就不會再出現。
 - 部署前要先跑 `npm run db:migrate`（`0018_widget_tokens.sql`）。
+
+**安裝頁** `GET /widget/setup?t=<金鑰>&openExternalBrowser=1`：
+
+- `openExternalBrowser=1` 是 [LINE 官方參數](https://developers.line.biz/en/docs/line-login/using-line-url-scheme/)，用手機的瀏覽器打開，不用 LINE 內建的（可能擋 APK 下載）。
+- 「下載安裝 App」連到 GitHub Release 的固定網址，不用登入。APK 由 GitHub Actions 在 main 的 `android-widget/` 有變更時發佈。
+- 「自動設定小工具」是指名給我們 App 的 `intent://` 連結；手機還沒裝時會回到同一頁提示先安裝。
+- 金鑰每次都重新檢查（跟 `/widget/v1` 一樣），撤銷後打開只看得到錯誤說明。頁面不顯示聊天室資料、不快取、不送 Referer、沒有 JavaScript。
 
 ## 運作方式
 

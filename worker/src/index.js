@@ -27,7 +27,7 @@ import { insertNumbered, refWhere } from "./seq.js";
 import { appConfigured, appLink, PINNED_TTL_MS } from "./appauth.js";
 import { appPage } from "./appui.js";
 import { handleAppApi } from "./appapi.js";
-import { handleWidget, widgetCmd } from "./widget.js";
+import { handleWidget, handleWidgetSetup, widgetCmd } from "./widget.js";
 import { MAX_NOTES_PER_CHAT, MAX_REMINDERS_PER_CHAT, MAX_REMIND_AHEAD, catOf, noteLabel, noteHist, deleteImages, cleanupNoteUndo } from "./notes.js";
 import { saveImage, measureImages } from "./storage.js";
 import { captureOptions, looksLikeNote, buildCapturePrompt, parseCapture, captureQuota } from "./capture.js";
@@ -47,6 +47,7 @@ export default {
     }
     if (url.pathname.startsWith("/app/api/")) return handleAppApi(request, env, ctx);
     if (url.pathname === "/widget/v1") return handleWidget(request, env, ctx);
+    if (url.pathname === "/widget/setup") return handleWidgetSetup(request, env, ctx);
     const img = url.pathname.match(/^\/img\/([0-9a-f]{32}(?:_p)?)$/);
     if (request.method === "GET" && img) return serveImage(env, img[1]);
     if (request.method !== "POST" || url.pathname !== "/webhook") return new Response("Not found", { status: 404 });
