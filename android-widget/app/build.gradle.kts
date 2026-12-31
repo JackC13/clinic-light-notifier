@@ -34,6 +34,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     testOptions.unitTests.isIncludeAndroidResources = true
+    // Robolectric 的 Android 執行環境從 Google 的 Maven Central 鏡像抓：GitHub 的機器常被 Maven Central 限流（429）
+    testOptions.unitTests.all {
+        it.systemProperty("robolectric.dependency.repo.id", "google-maven-central")
+        it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+    }
 }
 
 dependencies {

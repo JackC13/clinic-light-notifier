@@ -160,7 +160,8 @@ test("widget 內容：買＋做、最新 5 筆、總數、各幣別分開、只�
   spend(s, GUEST, 77700);
   const { status, body } = await get(s, await make(s));
   assert.equal(status, 200);
-  const { appUrl, ...rest } = body;
+  const { appUrl, chatKey, ...rest } = body;
+  assert.match(chatKey, /^[0-9a-f]{16}$/);
   assert.deepEqual(rest, {
     chatName: "王家",
     todos: [{ text: "繳停車費", icon: "✅" }, ...[6, 5, 4, 3].map((i) => ({ text: `東西${i}`, icon: "🛒" }))],
@@ -181,7 +182,8 @@ test("widget 內容：空的聊天室、沒設定小程式、月份照聊天室�
   const s = setup(t, { LIFF_ID: "" });
   s.line.now = Date.parse("2026-12-31T14:00:00Z");     // 台北還是 12/31，雪梨已經 1/1
   const url = await make(s);
-  assert.deepEqual((await get(s, url)).body, { chatName: "王家", todos: [], todoCount: 0, month: "2026-12", totals: [], appUrl: null });
+  const { chatKey: _, ...empty } = (await get(s, url)).body;
+  assert.deepEqual(empty, { chatName: "王家", todos: [], todoCount: 0, month: "2026-12", totals: [], appUrl: null });
   settings(s, FAMILY, null, "Australia/Sydney");
   assert.equal((await get(s, url)).body.month, "2027-01");
 });
@@ -249,6 +251,21 @@ test("widget 次數限制：每分鐘 30 次，下一分鐘恢復", async (t) =>
   assert.equal((await get(s, url)).status, 429);
   s.line.now += 60_000;
   assert.equal((await get(s, url)).status, 200);
+});
+
+test("widget chatKey：換連結不變、每個聊天室不同；好幾個聊天室的連結同時有效", async (t) => {
+  const s = setup(t);
+  const old = await make(s), first = (await get(s, old)).body;
+  const family = await make(s), guest = await make(s, 4);
+  const a = await get(s, family), b = await get(s, guest);
+  assert.equal((await get(s, old)).status, 401);
+  assert.deepEqual([a.status, b.status], [200, 200]);
+  assert.equal(a.body.chatKey, first.chatKey);
+  assert.notEqual(a.body.chatKey, b.body.chatKey);
+  assert.ok(!JSON.stringify(a.body).includes(FAMILY));
+  assert.deepEqual([a.body.chatName, b.body.chatName], ["王家", "別人家"]);
+  await say(s, "小工具 撤銷 1");
+  assert.deepEqual([(await get(s, family)).status, (await get(s, guest)).status], [401, 200]);
 });
 
 // ───────────────────────── 安裝頁 ─────────────────────────

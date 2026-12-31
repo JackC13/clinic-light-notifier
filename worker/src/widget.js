@@ -121,6 +121,8 @@ async function widgetData(ctx, tokenCreatedAt) {
   const totals = new Map();
   for (const r of sums.results) totals.set(r.currency || home, (totals.get(r.currency || home) ?? 0) + r.total);
   return {
+    // App 用來認「換了新連結的同一個聊天室」：換金鑰也不變。是雜湊，看不出聊天室 ID；舊版 App 會忽略
+    chatKey: (await sha256(`widget-chat:${chatId}`)).slice(0, 16),
     chatName: chatName || "聊天室",
     todos: notes.results.slice(0, MAX_TODOS).map((n) => ({ text: n.text, icon: NOTE_CATEGORIES.find((c) => c.key === n.category).icon })),
     todoCount: notes.results.length,
