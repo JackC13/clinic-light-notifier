@@ -4,6 +4,8 @@ import org.json.JSONObject
 
 /** 伺服器 /widget/v1 的內容（格式見 worker/src/widget.js） */
 data class WidgetData(
+    /** 同一個聊天室換了連結也不變；舊版伺服器沒有 */
+    val chatKey: String?,
     val chatName: String,
     val todos: List<String>,
     val todoCount: Int,
@@ -21,6 +23,7 @@ data class WidgetData(
             val todos = o.getJSONArray("todos")
             val totals = o.getJSONArray("totals")
             return WidgetData(
+                chatKey = o.optString("chatKey").ifEmpty { null },
                 chatName = o.getString("chatName"),
                 todos = List(todos.length()) { i -> todos.getJSONObject(i).let { "${it.optString("icon")} ${it.getString("text")}".trim() } },
                 todoCount = o.getInt("todoCount"),

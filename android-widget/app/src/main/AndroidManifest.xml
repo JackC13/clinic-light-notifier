@@ -24,6 +24,15 @@
             </intent-filter>
         </activity>
 
+        <!-- 加小工具時選聊天室；由桌面程式打開，所以要 exported -->
+        <activity android:name=".PickActivity" android:exported="true" android:label="@string/pick_title" android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver android:name=".PinnedReceiver" android:exported="false" />
+
         <receiver android:name=".FamilyWidgetReceiver" android:exported="true" android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

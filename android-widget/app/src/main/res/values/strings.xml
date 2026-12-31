@@ -3,4 +3,5 @@
     <string name="app_name">家庭小工具</string>
     <string name="widget_name">待辦與花費</string>
     <string name="widget_description">一個 LINE 聊天室的待辦、購物清單和這個月花費</string>
+    <string name="pick_title">這個小工具要看哪個聊天室？</string>
 </resources>

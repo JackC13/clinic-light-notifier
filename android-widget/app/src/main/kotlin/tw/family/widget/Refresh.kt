@@ -12,7 +12,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import org.json.JSONException
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -57,10 +58,11 @@ fun fetch(url: String, etag: String?): FetchResult {
 class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val store = Store.get(applicationContext)
-        val snap = store.state.value
-        if (snap.url != null) {
-            val result = withContext(Dispatchers.IO) { fetch(snap.url, snap.etag) }
-            store.apply(snap.url, result, System.currentTimeMillis())
+        // 每個聊天室各抓各的：一個失敗不影響其他的
+        coroutineScope {
+            store.state.value.chats.forEach { chat ->
+                launch(Dispatchers.IO) { store.apply(chat.url, fetch(chat.url, chat.etag), System.currentTimeMillis()) }
+            }
         }
         FamilyWidget().updateAll(applicationContext)
         return Result.success()     // 失敗也不重試：畫面會標示，下一次排程再更新
@@ -83,10 +85,9 @@ object Refresh {
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
     }
 
-    /** 馬上更新。不等網路：離線時要立刻讓人知道，而不是按了沒反應 */
+    /** 馬上更新所有聊天室並重畫小工具。不等網路：離線時要立刻讓人知道，而不是按了沒反應 */
     fun now(context: Context) {
         val store = Store.get(context)
-        if (store.state.value.url == null) return
         store.refreshing()
         WorkManager.getInstance(context)
             .enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<RefreshWorker>().build())
