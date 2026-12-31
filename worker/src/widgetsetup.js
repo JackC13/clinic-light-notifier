@@ -61,7 +61,7 @@ ${notes.map((n) => `<p class="note">⚠️ ${n}</p>`).join("\n")}
 <a class="btn" href="${esc(intentUrl(origin, token))}">2. 自動設定小工具</a>
 <ul>
 <li>裝好後回到這一頁按這個，會打開 App 並自動設定。</li>
-<li>看到<b>✅ 已連上</b>，按「加到桌面」就完成了。</li>
+<li>看到<b>✅ 已連上</b>後，照畫面把小工具加到桌面就完成了。</li>
 </ul>
 </section>`);
 }
