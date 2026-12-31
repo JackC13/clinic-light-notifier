@@ -36,6 +36,12 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: gradle
+      # 測試用的 Android 執行環境（約 200MB）存起來：每次重抓會被 Maven Central 限流（429）
+      - uses: actions/cache@v4
+        if: matrix.task == 'testDebugUnitTest'
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('android-widget/app/build.gradle.kts') }}
       # 固定簽章只在 main 用（secret WIDGET_KEYSTORE_BASE64，做法見 android-widget/README.md）。
       # 沒設定、或是 PR：臨時產生一把，能安裝，但不能蓋過別次編譯的版本
       - name: Signing key
