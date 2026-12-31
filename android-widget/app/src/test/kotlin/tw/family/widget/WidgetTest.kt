@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
 import androidx.glance.appwidget.GlanceRemoteViews
 import androidx.glance.GlanceTheme
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -118,6 +120,8 @@ class WidgetTest {
     private fun link(u: String) = Intent(Intent.ACTION_VIEW, Uri.parse("familywidget://setup?u=" + Uri.encode(u)))
 
     @Test fun setupLinkSavesUrlAndConnects() {
+        // 測試環境不會自動啟動 WorkManager；給不做事的 executor，更新結果由下面自己給
+        WorkManager.initialize(context, Configuration.Builder().setExecutor { }.setTaskExecutor { }.build())
         val store = Store.get(context)
         // 系統真的會把安裝頁的連結交給這個畫面
         val target = context.packageManager.resolveActivity(link(url).addCategory(Intent.CATEGORY_BROWSABLE), PackageManager.MATCH_DEFAULT_ONLY)

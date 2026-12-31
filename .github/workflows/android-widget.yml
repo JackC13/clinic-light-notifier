@@ -18,6 +18,7 @@ jobs:
   # 測試和編譯互不相干，分開同時跑
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { task: testDebugUnitTest, artifact: test-report, path: "android-widget/app/build/screenshots/\nandroid-widget/app/build/reports/tests/" }
