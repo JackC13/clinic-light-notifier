@@ -112,15 +112,19 @@ test("filterGroup：只算那個分類、那個幣別；等著刪除的不算；
   ];
   const g = { currency: "AUD", label: "澳幣", cents: 125155, money: "A$1,251.55", count: 4, days: [], people: [],
     categories: [{ key: "food", cents: 124455, money: "A$1,244.55", count: 3 }, { key: "kids", cents: 700, money: "A$7", count: 1 }] };
-  const r = filterGroup(g, entries, "food", (x) => x.id === 6);
+  const r = filterGroup(g, entries, ["food"], (x) => x.id === 6);
   assert.deepEqual([r.cents, r.money, r.count], [124455, "A$1,244.55", 3]);
   assert.deepEqual(r.days.map((x) => [x.day, x.money, x.count]), [["2026-12-01", "A$0.05", 1], ["2026-12-05", "A$1,244.5", 2]]);
   assert.deepEqual(r.people.map((x) => [x.name, x.money]), [["Jack", "A$1,234.5"], ["Amy", "A$10.05"]]);
   assert.equal(r.categories, g.categories);
-  const none = filterGroup(g, entries, "medical", () => false);
+  const two = filterGroup(g, entries, ["food", "kids"], (x) => x.id === 6);
+  assert.deepEqual([two.cents, two.money, two.count], [125155, "A$1,251.55", 4]);
+  assert.deepEqual(two.days.map((x) => [x.day, x.money, x.count]), [["2026-12-01", "A$0.05", 1], ["2026-12-05", "A$1,251.5", 3]]);
+  assert.deepEqual(two.people.map((x) => [x.name, x.money]), [["Jack", "A$1,241.5"], ["Amy", "A$10.05"]]);
+  const none = filterGroup(g, entries, ["medical"], () => false);
   assert.deepEqual([none.money, none.count, none.days, none.people], ["A$0", 0, [], []]);
   for (const cur of [null, "TWD", "JPY", "THB"]) for (const cents of [5, 50, 1200, 123456789]) {
-    const one = filterGroup({ currency: cur || "", money: fmtMoney(99, cur), categories: [] }, [e(1, "food", cur || "", cents, "d", "w")], "food", () => false);
+    const one = filterGroup({ currency: cur || "", money: fmtMoney(99, cur), categories: [] }, [e(1, "food", cur || "", cents, "d", "w")], ["food"], () => false);
     assert.equal(one.days[0].money, fmtMoney(cents, cur));
   }
 });
