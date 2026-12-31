@@ -1,8 +1,12 @@
 package tw.family.widget
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.net.Uri
+import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -22,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -55,6 +60,7 @@ class WidgetTest {
 
     @Test fun findUrl() {
         assertEquals(url, WidgetData.findUrl("  網址：$url\n"))
+        assertEquals(url, WidgetData.findUrl(url.replace("/v1", "/setup") + "&openExternalBrowser=1"))
         assertNull(WidgetData.findUrl(url.replace("https", "http")))
         assertNull(WidgetData.findUrl("https://liff.line.me/1234?c=x"))
     }
@@ -106,7 +112,33 @@ class WidgetTest {
 
     @Test fun settingsScreenOpens() {
         val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
-        assertTrue(texts(activity.window.decorView).contains("還沒設定"))
+        assertTrue(texts(activity.window.decorView).any { it.startsWith("還沒設定") })
+    }
+
+    private fun link(u: String) = Intent(Intent.ACTION_VIEW, Uri.parse("familywidget://setup?u=" + Uri.encode(u)))
+
+    @Test fun setupLinkSavesUrlAndConnects() {
+        val store = Store.get(context)
+        // 系統真的會把安裝頁的連結交給這個畫面
+        val target = context.packageManager.resolveActivity(link(url).addCategory(Intent.CATEGORY_BROWSABLE), PackageManager.MATCH_DEFAULT_ONLY)
+        assertEquals(SettingsActivity::class.java.name, target?.activityInfo?.name)
+
+        val screen = Robolectric.buildActivity(SettingsActivity::class.java, link(url)).setup()
+        assertEquals(url, store.state.value.url)
+        store.apply(url, fresh, now)
+        shadowOf(Looper.getMainLooper()).idle()
+        val shown = texts(screen.get().window.decorView)
+        assertTrue(shown.toString(), shown.any { it.startsWith("✅ 已連上「王家」") })
+        save(screen.get().window.decorView, "settings", 400, 760)
+
+        // 同一台伺服器的新連結：直接換；別台伺服器、亂填：不能自動換掉
+        val renewed = url.replace("a1", "b2")
+        screen.newIntent(link(renewed))
+        assertEquals(renewed, store.state.value.url)
+        screen.newIntent(link(url.replace("bot.example", "evil.example")))
+        assertEquals(renewed, store.state.value.url)
+        screen.newIntent(link("https://evil.example/"))
+        assertEquals(renewed, store.state.value.url)
     }
 
     @Test fun rendersWidget() {
@@ -127,6 +159,11 @@ class WidgetTest {
         val parent = FrameLayout(context)
         val view = rv.apply(context, parent)
         parent.addView(view)
+        save(parent, name, w, h)
+        return texts(parent)
+    }
+
+    private fun save(parent: View, name: String, w: Int, h: Int) {
         val d = context.resources.displayMetrics.density
         val pw = (w * d).toInt()
         val ph = (h * d).toInt()
@@ -136,7 +173,6 @@ class WidgetTest {
         parent.draw(Canvas(bitmap))
         val out = File("build/screenshots/$name.png").apply { parentFile!!.mkdirs() }
         out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        return texts(parent)
     }
 
     private fun texts(v: View): List<String> = when (v) {

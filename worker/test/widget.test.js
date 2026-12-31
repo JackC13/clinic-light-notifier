@@ -64,7 +64,9 @@ async function say({ env, line }, text, { chat = ADMIN, user = ADMIN } = {}) {
   return line.replies;
 }
 
-const make = async (s, n = 1) => (await say(s, `小工具 ${n}`))[1];
+const setupLink = async (s, n = 1) => (await say(s, `小工具 ${n}`))[0].match(/https:\S+/)[0];
+/** 小工具 App 讀資料用的網址 */
+const make = async (s, n = 1) => `https://bot.example/widget/v1?t=${new URL(await setupLink(s, n)).searchParams.get("t")}`;
 
 async function get(s, url, headers = {}, method = "GET") {
   const pending = [];
@@ -247,4 +249,92 @@ test("widget 次數限制：每分鐘 30 次，下一分鐘恢復", async (t) =>
   assert.equal((await get(s, url)).status, 429);
   s.line.now += 60_000;
   assert.equal((await get(s, url)).status, 200);
+});
+
+// ───────────────────────── 安裝頁 ─────────────────────────
+
+const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36";
+async function open(s, url, ua = ANDROID, method = "GET") {
+  const res = await worker.fetch(new Request(url, { method, headers: { "User-Agent": ua } }), s.env, { waitUntil() {} });
+  return { status: res.status, headers: res.headers, html: await res.text() };
+}
+const hrefs = (html) => [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1].replace(/&#(\d+);/g, (_, c) => String.fromCharCode(c)));
+
+test("widget 回覆：只有一則、一個連結，用外部瀏覽器開安裝頁", async (t) => {
+  const s = setup(t);
+  const replies = await say(s, "小工具 1");
+  assert.equal(replies.length, 1);
+  const links = replies[0].match(/https?:\S+/g);
+  assert.equal(links.length, 1);
+  assert.match(links[0], /^https:\/\/bot\.example\/widget\/setup\?t=[0-9a-f]{64}&openExternalBrowser=1$/);
+  assert.match(replies[0], /王家/);
+  assert.match(replies[0], /小工具 撤銷 1/);
+});
+
+test("widget 安裝頁：兩個按鈕，一個下載 APK、一個把網址帶進 App", async (t) => {
+  const s = setup(t);
+  const link = await setupLink(s), token = new URL(link).searchParams.get("t");
+  const { status, html } = await open(s, link);
+  assert.equal(status, 200);
+  assert.match(html, /下載安裝 App/);
+  assert.match(html, /安裝不明應用程式/);
+  assert.match(html, /仍要安裝/);
+  assert.doesNotMatch(html, /⚠️/);
+  const [apk, intent, ...more] = hrefs(html);
+  assert.equal(more.length, 0);
+  assert.equal(apk, "https://github.com/JackC13/clinic-light-notifier/releases/download/widget-latest/family-widget.apk");
+
+  const [target, extras] = intent.split("#Intent;");
+  const api = new URL(target.replace("intent://", "https://")).searchParams.get("u");
+  assert.equal(api, `https://bot.example/widget/v1?t=${token}`);
+  assert.equal((await get(s, api)).status, 200);
+  const parts = extras.split(";");
+  assert.deepEqual([parts[0], parts[1], parts.at(-1)], ["scheme=familywidget", "package=tw.family.widget", "end"]);
+  const fallback = decodeURIComponent(parts[2].replace("S.browser_fallback_url=", ""));
+  const missing = await open(s, fallback);
+  assert.equal(missing.status, 200);
+  assert.match(missing.html, /請先按第 1 步安裝/);
+});
+
+test("widget 安裝頁：不外洩金鑰（不快取、不送 Referer、不載入外部資源、不含聊天室資料）", async (t) => {
+  const s = setup(t);
+  note(s, FAMILY, "buy", "秘密的東西");
+  const { headers, html } = await open(s, await setupLink(s));
+  assert.equal(headers.get("cache-control"), "no-store");
+  assert.equal(headers.get("referrer-policy"), "no-referrer");
+  assert.match(headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(headers.get("x-robots-tag"), /noindex/);
+  assert.doesNotMatch(html, /<script|src=|秘密的東西|王家/);
+});
+
+test("widget 安裝頁：LINE 內建瀏覽器、電腦會提示", async (t) => {
+  const s = setup(t);
+  const link = await setupLink(s);
+  assert.match((await open(s, link, `${ANDROID} Line/15.1.0/IAB`)).html, /用預設瀏覽器開啟/);
+  assert.match((await open(s, link, "Mozilla/5.0 (Macintosh)")).html, /只能裝在 Android/);
+});
+
+test("widget 安裝頁：撤銷、換新、亂填、退群都顯示錯誤而且沒有按鈕", async (t) => {
+  const s = setup(t);
+  const link = await setupLink(s), link2 = await setupLink(s);
+  const bad = async (url, status, text) => {
+    const r = await open(s, url);
+    assert.equal(r.status, status);
+    assert.match(r.html, text);
+    assert.deepEqual(hrefs(r.html), []);
+  };
+  await bad(link, 401, /已經失效/);
+  assert.equal((await open(s, link2)).status, 200);
+  await say(s, "小工具 撤銷 1");
+  await bad(link2, 401, /已經失效/);
+  await bad("https://bot.example/widget/setup", 401, /輸入「小工具」/);
+  await bad(`https://bot.example/widget/setup?t=${encodeURIComponent('"><script>')}`, 401, /已經失效/);
+  const link3 = await setupLink(s);
+  s.line.members.clear();
+  s.line.status = 500;
+  __clearMemberCacheForTest();
+  await bad(link3, 503, /稍後再試/);
+  s.line.status = 404;
+  await bad(link3, 403, /不能再使用/);
+  assert.equal((await open(s, link3, ANDROID, "POST")).status, 405);
 });

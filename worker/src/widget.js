@@ -5,9 +5,13 @@
 //     每次都重新確認：聊天室仍在授權名單、產生金鑰的人仍是管理者、而且現在仍是成員
 //     只讀 D1（群組名稱一天快取一次除外）、不推播；ETag 沒變就回 304
 //
+//   GET /widget/setup?t=<金鑰>&openExternalBrowser=1
+//     手機上的安裝頁：下載 App、一鍵把網址帶進 App。openExternalBrowser 是 LINE 的參數：
+//     不要用 LINE 內建瀏覽器開（內建的可能擋 APK 下載和 intent:// 連結）
+//
 //   管理指令（只認 ADMIN_USER_ID，而且只能在一對一聊天：金鑰不會出現在群組裡）
 //     小工具          列出可以用的聊天室
-//     小工具 2        產生（或換新）第 2 個聊天室的網址
+//     小工具 2        產生（或換新）第 2 個聊天室的安裝連結
 //     小工具 撤銷 2   撤銷
 
 import { checkMember, appLink, PINNED_TTL_MS } from "./appauth.js";
@@ -19,6 +23,7 @@ import { fmtMoney } from "./expenses.js";
 import { getChatName } from "./line.js";
 import { reportError } from "./report.js";
 import { chatSettings, dayIn, DEFAULT_TZ } from "./tz.js";
+import { setupPage, setupErrorPage } from "./widgetsetup.js";
 
 const TODO_CATEGORIES = ["buy", "todo"];     // 小工具只放「買」和「做」；帶、出國、其他在小程式裡看
 const MAX_TODOS = 5;
@@ -44,23 +49,44 @@ function tooMany(hash, now) {
   return n > RATE_PER_MIN;
 }
 
+/** 檢查網址裡的金鑰。可以用回傳 { token, row }，不行回傳 { status, error } */
+async function authorize(request, env, now) {
+  const token = new URL(request.url).searchParams.get("t") ?? "";
+  if (!/^[0-9a-f]{64}$/.test(token)) return { status: 401, error: "bad_token" };
+  const hash = await sha256(token);
+  const row = await env.DB.prepare("SELECT * FROM widget_tokens WHERE token_hash = ?").bind(hash).first();
+  if (!row) return { status: 401, error: "bad_token" };
+  if (tooMany(hash, now)) return { status: 429, error: "rate_limited" };
+  const invited = !familyChats(env).includes(row.chat_id);
+  if (!isAdmin(env, row.user_id) || (invited && !(await isInvited(env, row.chat_id)))) return { status: 403, error: "forbidden" };
+  const { denied } = await checkMember(env, row.chat_id, { sub: row.user_id }, now);
+  return denied ?? { token, row };
+}
+
+/** 安裝頁：金鑰有效才顯示按鈕，撤銷後打開是錯誤說明 */
+export async function handleWidgetSetup(request, env, exec) {
+  if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
+  try {
+    const auth = await authorize(request, env, Date.now());
+    if (auth.error) return setupErrorPage(auth.status);
+    const url = new URL(request.url);
+    return setupPage({
+      origin: url.origin, token: auth.token, userAgent: request.headers.get("user-agent") ?? "", missing: url.searchParams.has("missing"),
+    });
+  } catch (e) {
+    console.error("widget 安裝頁失敗:", e);
+    await reportError({ env, exec }, "app", `GET widget setup: ${e?.name}: ${e?.message}`);
+    return setupErrorPage(500);
+  }
+}
+
 export async function handleWidget(request, env, exec) {
   if (request.method !== "GET") return respond(405, { error: "method_not_allowed" }, { Allow: "GET" });
   try {
-    const token = new URL(request.url).searchParams.get("t") ?? "";
-    if (!/^[0-9a-f]{64}$/.test(token)) return respond(401, { error: "bad_token" });
     const now = Date.now();
-    const hash = await sha256(token);
-    const row = await env.DB.prepare("SELECT * FROM widget_tokens WHERE token_hash = ?").bind(hash).first();
-    if (!row) return respond(401, { error: "bad_token" });
-    if (tooMany(hash, now)) return respond(429, { error: "rate_limited" }, { "Retry-After": "60" });
-
-    const chatId = row.chat_id;
-    const invited = !familyChats(env).includes(chatId);
-    if (!isAdmin(env, row.user_id) || (invited && !(await isInvited(env, chatId)))) return respond(403, { error: "forbidden" });
-    const { denied } = await checkMember(env, chatId, { sub: row.user_id }, now);
-    if (denied) return respond(denied.status, { error: denied.error });
-
+    const auth = await authorize(request, env, now);
+    if (auth.error) return respond(auth.status, { error: auth.error }, auth.status === 429 ? { "Retry-After": "60" } : {});
+    const { row } = auth, chatId = row.chat_id;
     const data = await widgetData({ env, exec, chatId, now, isDirect: chatId.startsWith("U") }, row.created_at);
     const etag = `"${(await sha256(JSON.stringify(data))).slice(0, 32)}"`;
     const headers = { ETag: etag, "Cache-Control": "private, no-cache" };
@@ -127,7 +153,7 @@ export async function widgetCmd({ action, n }, ctx) {
     }));
     return [
       "📱 Android 桌面小工具：選一個聊天室", "", ...lines.filter(Boolean), "",
-      "產生網址：小工具 編號", "撤銷：小工具 撤銷 編號", "再產生一次會換新網址，舊的立刻失效。",
+      "安裝：小工具 編號（例：小工具 1）", "撤銷：小工具 撤銷 編號", "再產生一次會換新連結，舊的立刻失效，手機要重新設定。",
     ].join("\n");
   }
 
@@ -135,7 +161,7 @@ export async function widgetCmd({ action, n }, ctx) {
   if (!chat) return `找不到第 ${n} 個聊天室，輸入「小工具」查看編號`;
   if (action === "revoke") {
     const { meta } = await db.prepare("DELETE FROM widget_tokens WHERE chat_id = ?").bind(chat.id).run();
-    return meta.changes ? `🗑 已撤銷 ${label(chat, chat.label)} 的小工具網址` : "這個聊天室沒有啟用小工具";
+    return meta.changes ? `🗑 已撤銷 ${label(chat, chat.label)} 的小工具` : "這個聊天室沒有啟用小工具";
   }
   const denied = await allowed(chat);
   if (denied) return denied.status === 503 ? "❌ 暫時問不到 LINE，請稍後再試" : "🔒 你不是這個聊天室的成員，不能產生小工具";
@@ -144,9 +170,9 @@ export async function widgetCmd({ action, n }, ctx) {
   await db.prepare("INSERT OR REPLACE INTO widget_tokens (chat_id, token_hash, user_id, created_at) VALUES (?, ?, ?, ?)")
     .bind(chat.id, await sha256(token), ctx.userId, now).run();
   const name = chat.label ?? (await getChatName(env, chat.id));
-  // 網址單獨一則，長按就能整則複製
   return [
-    `📱 ${label(chat, name)} 的小工具網址在下一則。長按複製，貼到「家庭小工具」App。\n\n有網址的人就看得到這個聊天室的待辦和花費總額，不要轉傳；外流就輸入「小工具 撤銷 ${n}」。`,
-    `${ctx.origin}/widget/v1?t=${token}`,
-  ];
+    `📱 ${label(chat, name)} 的桌面小工具`, "用 Android 手機點這個連結，照畫面按兩個按鈕就好：",
+    `${ctx.origin}/widget/setup?t=${token}&openExternalBrowser=1`, "",
+    `連結等於鑰匙，不要轉傳；外流就輸入「小工具 撤銷 ${n}」。`,
+  ].join("\n");
 }

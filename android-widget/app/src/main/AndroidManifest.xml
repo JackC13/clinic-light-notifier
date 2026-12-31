@@ -10,10 +10,17 @@
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
 
-        <activity android:name=".SettingsActivity" android:exported="true">
+        <activity android:name=".SettingsActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 安裝頁的「自動設定」：familywidget://setup?u=<小工具網址> -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="familywidget" android:host="setup" />
             </intent-filter>
         </activity>
 

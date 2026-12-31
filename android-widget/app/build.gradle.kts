@@ -11,8 +11,22 @@ android {
         applicationId = "tw.family.widget"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // CI 用執行編號：越新越大，才能直接蓋過舊版安裝
+        versionCode = System.getenv("WIDGET_VERSION_CODE")?.toInt() ?: 1
+        versionName = "1.$versionCode"
+    }
+    // 固定的簽章檔（make-keystore.sh 產生）。沒給就用這台電腦的 debug 簽章
+    val keystore = System.getenv("WIDGET_KEYSTORE")
+    if (keystore != null) signingConfigs.create("fixed") {
+        storeFile = file(keystore)
+        storeType = "pkcs12"
+        // 密碼不是秘密：保護靠的是簽章檔本身不公開
+        storePassword = "family-widget"
+        keyAlias = "widget"
+        keyPassword = "family-widget"
+    }
+    buildTypes.getByName("release") {
+        signingConfig = signingConfigs.getByName(if (keystore != null) "fixed" else "debug")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
